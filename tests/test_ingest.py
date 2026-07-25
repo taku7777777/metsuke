@@ -979,8 +979,10 @@ def test_known_nonbilling_metadata_is_ignored_and_permission_mode_is_retained(en
         "attachment",
         "custom-title",
         "file-history-delta",
+        "frame-link",
         "last-prompt",
         "mode",
+        "pr-link",
         "result",
         "started",
     )
@@ -1004,6 +1006,8 @@ def test_known_nonbilling_metadata_is_ignored_and_permission_mode_is_retained(en
     stats = ingest.run(conn)
     assert stats.quarantined == 0
     assert conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0] == 0
+    for table in ("request", "request_iteration", "prompt", "tool_call", "agent"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
     event = conn.execute("SELECT * FROM permission_mode_event").fetchone()
     assert event["session_id"] == "metadata-session" and event["mode"] == "auto"
     conn.close()
@@ -1131,7 +1135,14 @@ def test_newly_known_metadata_removes_only_matching_legacy_quarantine(env):
             "INSERT INTO quarantine VALUES (?,'old',?,?)",
             (ts, reason, '{"type":"permission-mode","truncated":'),
         )
-    newly_ignored_types = ("agent-name", "started", "result", "custom-title")
+    newly_ignored_types = (
+        "agent-name",
+        "started",
+        "result",
+        "custom-title",
+        "pr-link",
+        "frame-link",
+    )
     for ts, record_type in enumerate(newly_ignored_types, start=3):
         conn.execute(
             "INSERT INTO quarantine VALUES (?,'old',?,?)",
@@ -1142,7 +1153,7 @@ def test_newly_known_metadata_removes_only_matching_legacy_quarantine(env):
             ),
         )
     conn.execute(
-        "INSERT INTO quarantine VALUES (7,'future',?,?)",
+        "INSERT INTO quarantine VALUES (9,'future',?,?)",
         (
             "ValueError(\"unknown transcript record type: 'future-record-shape'\")",
             json.dumps({"type": "future-record-shape"}),

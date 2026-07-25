@@ -25,7 +25,11 @@
 2. **分岐（リトライ/rewind）**: parentUuid ツリーは分岐する。課金実績としては**全枝を保持**し、
    `ai-title` / `last-prompt` / `mode` / `attachment` / file-history系、および
    `started` / `result`は非課金メタデータとして台帳化せず、archive原本だけに保持する。
-   `agent-name` / `custom-title`も意図的に未取り込みとし、ラベリングへの活用は将来検討する。
+   `agent-name` / `custom-title` / `frame-link`も意図的に未取り込みとし、ラベリングへの
+   活用は将来検討する。`pr-link`（`sessionId`×`prNumber`×`prRepository`）も同様に未取り込み。
+   PR単位のコスト帰属に使える余地はあるが、既存の`work_task` / `task_prompt`との関係・
+   1 PR対複数セッションの多対多・同一セッション内の重複出現の正規化を決める設計判断が要る。
+   transcriptには残るため、設計後のrebuildで遡及して取り込める。
    `permission-mode`だけはAuto有効区間の分析に必要なため
    `permission_mode_event`へ保存する。未知の新形式は隔離する。
 3. **サブエージェント連結**: `subagents/agent-*.jsonl` を `agentId` で個体登録し、
