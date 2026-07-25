@@ -1,5 +1,9 @@
 """Anthropic Cost API synchronization and rebuildable fact ingestion."""
 
+# Source: https://platform.claude.com/docs/en/api/admin-api/usage-cost/get-cost-report
+# Guide: https://platform.claude.com/docs/en/manage-claude/usage-cost-api
+# Checked: 2026-07-25
+
 from __future__ import annotations
 
 import datetime as dt
@@ -53,8 +57,13 @@ def _workspace(value: str | None) -> str:
             "Claude Code workspace is required (--workspace or "
             "METSUKE_ANTHROPIC_WORKSPACE_ID)"
         )
+    if result == "default":
+        return ""
     if not result.startswith("wrkspc_"):
-        raise ValueError("workspace must be a Claude workspace ID beginning with wrkspc_")
+        raise ValueError(
+            "workspace must be a Claude workspace ID beginning with wrkspc_ "
+            "or the literal default"
+        )
     return result
 
 
@@ -124,7 +133,6 @@ def sync(
         ("starting_at", f"{start.isoformat()}T00:00:00Z"),
         ("ending_at", f"{end.isoformat()}T00:00:00Z"),
         ("bucket_width", "1d"),
-        ("workspace_ids[]", workspace),
         ("group_by[]", "workspace_id"),
         ("group_by[]", "description"),
         ("limit", "31"),
@@ -193,15 +201,57 @@ def ingest(conn) -> int:
             continue
         if scope:
             try:
+                scope_workspace = scope["workspace_id"]
+                if not isinstance(scope_workspace, str):
+                    raise ValueError("Cost API snapshot workspace_id must be a string")
+                snapshot_result_rows = 0
+                snapshot_workspaces: set[str] = set()
+                for bucket in buckets:
+                    if not isinstance(bucket, dict):
+                        continue
+                    results = bucket.get("results")
+                    if not isinstance(results, list):
+                        continue
+                    snapshot_result_rows += len(results)
+                    for item in results:
+                        if not isinstance(item, dict):
+                            continue
+                        item_workspace = item.get("workspace_id")
+                        if item_workspace is None:
+                            snapshot_workspaces.add("")
+                        elif isinstance(item_workspace, str):
+                            snapshot_workspaces.add(item_workspace)
+                        else:
+                            snapshot_workspaces.add("<invalid>")
                 scope_values = (
                     scope["starting_at"],
                     scope["ending_at"],
-                    scope["workspace_id"],
+                    scope_workspace,
                     observed_at,
                 )
-            except KeyError as exc:
+            except (KeyError, ValueError) as exc:
                 _quarantine(conn, path.name, repr(exc), raw_snapshot)
                 continue
+            conn.executemany(
+                """INSERT INTO meta(key,value)
+                   VALUES (?,?)
+                   ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                (
+                    ("official_cost_workspace_id", scope_workspace),
+                    (
+                        "official_cost_snapshot_result_rows",
+                        str(snapshot_result_rows),
+                    ),
+                    (
+                        "official_cost_snapshot_workspaces",
+                        json.dumps(
+                            sorted(snapshot_workspaces),
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    ),
+                ),
+            )
             conn.execute(
                 """DELETE FROM official_cost_daily
                    WHERE starting_at>=? AND starting_at<?
@@ -240,6 +290,9 @@ def ingest(conn) -> int:
                 try:
                     if not isinstance(item, dict):
                         raise ValueError("Cost API result must be an object")
+                    item_workspace = item.get("workspace_id") or ""
+                    if scope and item_workspace != scope_workspace:
+                        continue
                     cost_type = item.get("cost_type")
                     if cost_type not in SUPPORTED_COST_TYPES:
                         raise ValueError(f"unknown Cost API cost_type {cost_type!r}")
@@ -254,7 +307,7 @@ def ingest(conn) -> int:
                 values = (
                     starting_at,
                     ending_at,
-                    item.get("workspace_id") or "",
+                    item_workspace,
                     cost_type,
                     item.get("description") or "",
                     item.get("model") or "",

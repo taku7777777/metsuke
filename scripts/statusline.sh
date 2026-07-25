@@ -97,6 +97,7 @@ state_parsed=$(jq -r --arg sid "$sid" --argjson now "$now" \
      else ["normal", ($cache_expiry | localtime | strftime("%H:%M"))]
      end) as $ttl
   | [(.today.cost_usd // 0),
+     (.today.unknown_cost_requests // 0),
      (.today.budget_usd // "__METSUKE_EMPTY__"),
      (.today.burn_rate_usd_h // "__METSUKE_EMPTY__"),
      (if (.today.burn_rate_usd_h // null) == null then "__METSUKE_EMPTY__"
@@ -120,12 +121,12 @@ state_parsed=$(jq -r --arg sid "$sid" --argjson now "$now" \
 if [ -z "$state_parsed" ]; then
   # jq treats an empty/whitespace-only file as successful empty input. Keep the
   # statusline visible, but mark it stale so a broken state cache cannot hide.
-  state_parsed=$(printf '0\t0\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\ttrue\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\n--')
+  state_parsed=$(printf '0\t0\t0\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\ttrue\t__METSUKE_EMPTY__\t__METSUKE_EMPTY__\n--')
 fi
 state_head=${state_parsed%%$'\n'*}
 prompt_rows=${state_parsed#*$'\n'--}
 prompt_rows=${prompt_rows#$'\n'}
-IFS=$'\t' read -r today budget burn color landing stale ttl_status expiry_text <<<"$state_head"
+IFS=$'\t' read -r today unknown_cost_requests budget burn color landing stale ttl_status expiry_text <<<"$state_head"
 [ "$burn" = __METSUKE_EMPTY__ ] && burn=
 [ "$budget" = __METSUKE_EMPTY__ ] && budget=
 [ "$color" = __METSUKE_EMPTY__ ] && color=
@@ -163,6 +164,10 @@ burn_text=
 [ -n "$burn" ] && burn_text=$(printf ' \033[%sm$%.0f/h\033[0m' "$color" "$burn")
 landing_text=
 [ -n "$landing" ] && landing_text=$(printf ' 着地$%.0f' "$landing")
+unknown_cost_text=
+if [ "$unknown_cost_requests" -gt 0 ] 2>/dev/null; then
+  unknown_cost_text=$(printf '\033[31m●\033[0m')
+fi
 prompt_cost_text=
 while IFS=$'\t' read -r cost prompt_marker prompt_color detail_url; do
   [ -n "$cost" ] || continue
@@ -193,9 +198,9 @@ elif [ "$ttl_status" = expired ]; then
   ttl_text=' ❄'
 fi
 if [ -n "$budget" ]; then
-  usage_text=$(printf '$%.1f/$%.0f' "$today" "$budget")
+  usage_text=$(printf '$%.1f%s/$%.0f' "$today" "$unknown_cost_text" "$budget")
 else
-  usage_text=$(printf '$%.1f' "$today")
+  usage_text=$(printf '$%.1f%s' "$today" "$unknown_cost_text")
 fi
 printf '⛽%s%s%s%s | sess $%.1f ctx %s%s%s\n' "$usage_text" "$burn_text" "$landing_text" "$prompt_cost_text" "$sess" "$ctx_text" "$ttl_text" "$stale_text"
 exit 0

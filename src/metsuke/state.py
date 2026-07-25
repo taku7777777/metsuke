@@ -24,6 +24,15 @@ def _cost(conn, start: float, end: float) -> tuple[float, int]:
     return float(row[0]), int(row[1])
 
 
+def _unknown_cost_count(conn, start: float, end: float) -> int:
+    row = conn.execute(
+        """SELECT COUNT(*) FROM v_request_cost
+           WHERE ts>=? AND ts<? AND cost_usd IS NULL AND is_synthetic=0""",
+        (start, end),
+    ).fetchone()
+    return int(row[0])
+
+
 def _day_bounds(day: dt.date) -> tuple[float, float]:
     start = dt.datetime.combine(day, dt.time.min).timestamp()
     return start, (dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min).timestamp())
@@ -52,6 +61,7 @@ def build(conn) -> dict:
     today = local.date()
     start, end = _day_bounds(today)
     today_cost, today_n = _cost(conn, start, end)
+    today_unknown_cost_n = _unknown_cost_count(conn, start, end)
     burn_start = now - burn_window_s
     burn_cost, burn_n = _cost(conn, burn_start, now)
     burn_rate = burn_cost * 3600.0 / burn_window_s if burn_n > 0 else None
@@ -238,7 +248,7 @@ def build(conn) -> dict:
                 for row in recent_prompt_rows
             ],
         }
-    return {"generated_at": now, "freshness_ts": freshness, "stale": stale, "health": {"request_last_ts": freshness, "hook_last_ts": activity, "ingest_last_ts": ingest_ts, "last_sync_error": sync_error, "stale_reasons": reasons}, "thresholds": {"coldcache_min_usd": coldcache_min}, "today": {"date": today.isoformat(), "cost_usd": today_cost, "n_requests": today_n, "budget_usd": budget_day, "burn_rate_usd_h": burn_rate, "pace_ratio": pace, "landing_usd": landing}, "week": {"cost_usd": week_cost, "budget_usd": budget_week}, "month": {"cost_usd": month_cost, "budget_usd": budget_month}, "last_prompt": last_prompt, "sessions": sessions}
+    return {"generated_at": now, "freshness_ts": freshness, "stale": stale, "health": {"request_last_ts": freshness, "hook_last_ts": activity, "ingest_last_ts": ingest_ts, "last_sync_error": sync_error, "stale_reasons": reasons}, "thresholds": {"coldcache_min_usd": coldcache_min}, "today": {"date": today.isoformat(), "cost_usd": today_cost, "unknown_cost_requests": today_unknown_cost_n, "n_requests": today_n, "budget_usd": budget_day, "burn_rate_usd_h": burn_rate, "pace_ratio": pace, "landing_usd": landing}, "week": {"cost_usd": week_cost, "budget_usd": budget_week}, "month": {"cost_usd": month_cost, "budget_usd": budget_month}, "last_prompt": last_prompt, "sessions": sessions}
 
 
 def _notify(title: str, msg: str) -> dict[str, str]:

@@ -37,6 +37,21 @@ def test_state_includes_coldcache_threshold(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_state_write_includes_today_unknown_cost_requests(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    now = time.time()
+    _request(conn, "unknown", "s", now, model="future-model")
+    _request(conn, "known", "s", now, model="claude-fable-5")
+
+    result = state.write(conn, notify=False)
+
+    assert result["today"]["unknown_cost_requests"] == 1
+    persisted = json.loads((tmp_path / "state.json").read_text())
+    assert persisted["today"]["unknown_cost_requests"] == 1
+    conn.close()
+
+
 def test_sync_is_fail_open_on_lock_contention(tmp_path, monkeypatch):
     monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
     called = False

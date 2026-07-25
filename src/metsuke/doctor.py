@@ -14,6 +14,7 @@ from . import config, ledger
 from .dashboard import launcher
 from .dashboard import server as dashboard_server
 from .dashboard.trace_cache import MANIFEST_SCHEMA_VERSION, TraceCache
+from .redaction import redact
 
 ICONS = {"ok": "✅", "warn": "⚠️", "fail": "❌", "skip": "➖"}
 # Kept in step with scripts/install-app.sh, which generates the bundle.
@@ -81,6 +82,27 @@ def _state(items: list[dict]) -> None:
         )
     except (OSError, ValueError, KeyError, TypeError):
         _item(items, "state_freshness", "fail", "missing or invalid")
+
+
+def _last_sync_error(items: list[dict]) -> None:
+    try:
+        marker = json.loads(config.last_sync_error_path().read_text())
+        error = marker["error"]
+        age = max(0.0, time.time() - float(marker["ts"]))
+        if not isinstance(error, str):
+            raise TypeError
+        safe_error = redact(error)[0]
+        user_home = str(Path.home())
+        if user_home and user_home != "/":
+            safe_error = safe_error.replace(user_home, "~")
+        metsuke_home = str(config.home())
+        if metsuke_home and metsuke_home not in ("/", user_home):
+            safe_error = safe_error.replace(metsuke_home, "$METSUKE_HOME")
+        _item(items, "last_sync_error", "fail", f"{age:.0f}s ago", safe_error)
+    except FileNotFoundError:
+        _item(items, "last_sync_error", "ok", "none")
+    except (OSError, ValueError, KeyError, TypeError):
+        _item(items, "last_sync_error", "fail", "invalid error marker")
 
 
 def _health(items: list[dict]) -> None:
@@ -351,6 +373,7 @@ def run(as_json: bool = False) -> int:
     items: list[dict] = []
     _launchd(items)
     _state(items)
+    _last_sync_error(items)
     _health(items)
     _spool(items)
     _backup(items)

@@ -146,10 +146,13 @@ def test_v_unaccounted_input_lower_bound(tmp_path, monkeypatch):
     stamp = time.mktime((2026, 7, 10, 12, 0, 0, 0, 0, -1))
     _session(conn, "s", ts=stamp)
     _request(conn, "previous", "s", None, stamp - 10, input_tok=100_000, cache_read=1_000_000)
+    conn.execute("UPDATE request SET service_tier='batch' WHERE request_id='previous'")
     _prompt(conn, "lost", "s", stamp, interrupted_message_id="missing-message")
     row = conn.execute("SELECT * FROM v_unaccounted").fetchone()
     assert row["n_lost_interruptions"] == 1
-    assert row["input_side_lower_usd"] == pytest.approx(2.0)
+    assert row["input_side_lower_usd"] == pytest.approx(1.0)
+    assert row["estimated_total_usd"] == pytest.approx(1.0)
+    assert row["high_total_usd"] == pytest.approx(1.0)
     conn.close()
 
 
@@ -264,6 +267,72 @@ def test_doctor_json_and_fail_exit(tmp_path, monkeypatch, capsys):
     tick = next(row for row in rows if row["check_name"] == "launchd:com.metsuke.tick")
     assert tick["status"] == "fail"
     assert next(row for row in rows if row["check_name"] == "state_freshness")["status"] == "ok"
+
+
+def test_doctor_reads_last_sync_error_directly_and_redacts_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    marker = tmp_path / "state/last_sync_error.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(
+        json.dumps(
+            {
+                "ts": time.time() - 12,
+                "error": (
+                    f"official_cost failed at {tmp_path}/official-cost: "
+                    "sk-ant-abcdefghijklmnopqrstuvwxyz"
+                ),
+            }
+        )
+    )
+
+    items = []
+    doctor._last_sync_error(items)
+
+    assert items[0]["status"] == "fail"
+    assert items[0]["value"].endswith("s ago")
+    assert "official_cost failed" in items[0]["detail"]
+    assert "$METSUKE_HOME/official-cost" in items[0]["detail"]
+    assert "sk-ant-abcdefghijklmnopqrstuvwxyz" not in items[0]["detail"]
+
+
+def test_doctor_last_sync_error_absence_is_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    items = []
+
+    doctor._last_sync_error(items)
+
+    assert items == [
+        {"check_name": "last_sync_error", "status": "ok", "value": "none", "detail": ""}
+    ]
+
+
+def test_doctor_reports_quarantine_and_persistent_sync_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    conn.execute(
+        "INSERT INTO quarantine VALUES (?,?,?,?)",
+        (time.time(), "official-cost/broken.json", "malformed official cost", "{}"),
+    )
+    conn.commit()
+    marker = tmp_path / "state/last_sync_error.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps({"ts": time.time() - 30, "error": "official_cost sync still failing"})
+    )
+
+    items = []
+    doctor._last_sync_error(items)
+    doctor._health(items)
+
+    assert next(item for item in items if item["check_name"] == "last_sync_error")[
+        "detail"
+    ] == "official_cost sync still failing"
+    quarantine = next(
+        item for item in items if item["check_name"] == "health:quarantine_7d"
+    )
+    assert quarantine["status"] == "fail"
+    assert "malformed official cost" in quarantine["detail"]
+    conn.close()
 
 
 def test_doctor_manifest_reports_sqlite_error_instead_of_crashing(

@@ -153,8 +153,13 @@ dedup_key UNIQUE, raw_json`
   `v_health.unpriced_server_tools` で警告する。実行時間しか根拠がないcode execution等は推測計上しない。
 - `quarantine(ts, src, reason, raw)` — パース不能行（**捨てない**方針の受け皿）。健全時は増えない。
 - `official_cost_daily(...)` — Anthropic Cost APIのUTC日次実額。APIのcents文字列をUSDへ正規化。
-  workspace指定を必須にして他用途を混ぜない。immutable snapshotからrebuild可能。未知cost_type・
-  非USD・破損snapshotは生JSONをquarantineへ退避し、正常行と残りのsnapshotの取込を継続する。
+  APIレスポンスは全workspaceを含むままimmutable snapshotへ無加工保存し、snapshotのscopeと一致する行だけを
+  取込時に保存する。既定workspaceはCLI/configで`default`と指定し、scopeとDBでは`''`になる。
+  `group_by`にinference geoを指定していないため、公式仕様どおり`inference_geo`は常に空。
+  未知cost_type・非USD・破損snapshotは生JSONをquarantineへ退避し、正常行と残りのsnapshotの取込を継続する。
+  Priority TierはCost APIの対象外でありofficial側が過小となって残差が負に振れうる。データは
+  「typically appears within 5 minutes… though delays may occasionally be longer」ため当日分は未確定で、
+  突合は最低1日遅らせる。
 - `ingest_log` / `lineage_state` / `meta` — 取込内部状態。分析対象ではない。
 
 ## 2. ビュー（導出層 — 定義は views.sql、金額はここでのみ発生）
@@ -169,9 +174,9 @@ dedup_key UNIQUE, raw_json`
 | `v_label_coverage` | ISO週ごとの task_label 付与率・outcome 存在率＋**コスト加重**カバレッジ（METRICS §9 の分母） |
 | `v_background` | source='otel' の日次×query_source 集計 = 背景機能コストの見える化 |
 | `v_request_permission_mode` / `v_permission_mode_daily` | request時点のAuto/default等をas-of joinし、UTC日次の見えている費用を分解 |
-| `v_official_cost_daily` / `v_cost_reconciliation_daily` | Cost API実額と同一費目（tokens＋web_search）の差。code_executionは参考列のみ、外部MCPは対象外 |
+| `v_official_cost_daily` / `v_cost_reconciliation_daily` | 設定workspaceのCost API実額と同一費目（tokens＋web_search）の差。code_executionは参考列のみ、Cost API対象外のPriority Tierと外部MCPも残差対象外。過去の複数workspace行があっても設定scopeだけを使い、ledger額を多重減算しない |
 | `v_task_efficiency` | work_taskごとのプロンプト・request・agent・費用・経過時間・品質・手戻り。タスク間比較の主語であり、単一プロンプトを成果の代理にしない |
-| `v_unaccounted` / `v_api_error_exposure` | 完全欠落中断の入力下限＋出力p50/p90 / API errorの0〜同一session p90露出レンジ。どちらも確定総額へ足さない |
+| `v_unaccounted` / `v_api_error_exposure` | 完全欠落中断の入力下限（`(cache_read_tok × in_usd × cache_read_x + input_tok × in_usd) × price_factor / 1M`）＋出力p50/p90（同じく `price_factor` 適用） / API errorの0〜同一session p90露出レンジ。どちらも確定総額へ足さない |
 | `v_counter` / `v_health` | 週次の中断率・revert率 / 計測ヘルス縦持ち（fail/warnは `metsuke doctor` に転記される） |
 
 ## 3. クエリの定石

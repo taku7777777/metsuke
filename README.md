@@ -94,7 +94,7 @@ metsuke dashboard serve --open
 |---|---|
 | 何を目的にどう設計したか | [docs/00-vision.md](docs/00-vision.md) |
 | 全体構成とデータの流れ | [docs/01-architecture.md](docs/01-architecture.md) |
-| 台帳のスキーマ | [docs/SCHEMA.md](docs/SCHEMA.md) / [docs/02-data-model.md](docs/02-data-model.md) |
+| 台帳のスキーマ | 契約書（列定義）は[docs/SCHEMA.md](docs/SCHEMA.md)、設計意図は[docs/02-data-model.md](docs/02-data-model.md) |
 | 指標の定義と読み方 | [docs/METRICS.md](docs/METRICS.md) |
 | CLIリファレンス | [docs/cli/commands.md](docs/cli/commands.md) |
 | 日々の運用と障害対応 | [docs/RUNBOOK.md](docs/RUNBOOK.md) |
@@ -115,7 +115,7 @@ metsuke dashboard serve --open
 ## データの扱い
 
 - 台帳・アーカイブ・生成物は `~/.metsuke/` 配下に置き、**リポジトリには含まない**。
-- プロンプト本文は台帳に保存せず、必要な箇所だけ読み出し時にredactionを通す。
+- プロンプト本文はリダクションを通した上で台帳に保存し、必要な箇所だけ読み出し時にredactionを通す。
 - 外部送信はしない。dashboardは `127.0.0.1` のみで待ち受け、外部への接続をCSPで禁止する。
 - バックアップ（`restic`）は明示的に設定したときだけ有効になる。
 
