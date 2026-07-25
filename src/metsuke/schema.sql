@@ -30,12 +30,42 @@ CREATE TABLE IF NOT EXISTS request (
     effort TEXT,
     cost_usd_sdk REAL,
     end_ts REAL,
-    api_duration_ms REAL
+    api_duration_ms REAL,
+    cache_wunknown_tok INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_request_ts ON request(ts);
 CREATE INDEX IF NOT EXISTS idx_request_prompt ON request(prompt_id);
 CREATE INDEX IF NOT EXISTS idx_request_lineage ON request(lineage_id, ts);
 CREATE INDEX IF NOT EXISTS idx_request_session_ts ON request(session_id, ts);
+
+-- Per-iteration usage is retained separately because advisor/fallback work is
+-- not included in the request's top-level token totals.
+CREATE TABLE IF NOT EXISTS request_iteration (
+    request_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    model TEXT,
+    input_tok INTEGER,
+    output_tok INTEGER,
+    cache_read_tok INTEGER,
+    cache_w5m_tok INTEGER,
+    cache_w1h_tok INTEGER,
+    PRIMARY KEY (request_id, seq)
+);
+
+-- Claude Code permission mode changes are non-billing metadata, but retaining
+-- them lets us compare visible spend and official residuals while Auto mode was
+-- active.  The raw transcript remains the source of truth.
+CREATE TABLE IF NOT EXISTS permission_mode_event (
+    session_id TEXT NOT NULL,
+    ts REAL NOT NULL,
+    mode TEXT NOT NULL,
+    raw_path TEXT,
+    ts_source TEXT NOT NULL DEFAULT 'observed',
+    PRIMARY KEY (session_id, ts, mode)
+);
+CREATE INDEX IF NOT EXISTS idx_permission_mode_session_ts
+    ON permission_mode_event(session_id, ts);
 
 CREATE TABLE IF NOT EXISTS prompt (
     prompt_id TEXT PRIMARY KEY,
@@ -139,6 +169,15 @@ CREATE TABLE IF NOT EXISTS price_server_tool (
 CREATE TABLE IF NOT EXISTS lineage_state (
     lineage_id TEXT PRIMARY KEY,
     prompt_id TEXT
+);
+
+-- Last observed timestamp per archived JSONL generation. This preserves file
+-- adjacency when a timestamp-less record begins a later append segment.
+CREATE TABLE IF NOT EXISTS transcript_file_state (
+    raw_path TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    last_ts REAL,
+    PRIMARY KEY (raw_path, generation)
 );
 
 CREATE TABLE IF NOT EXISTS meta (
@@ -252,6 +291,30 @@ CREATE TABLE IF NOT EXISTS invoice (
     note TEXT,
     ts REAL NOT NULL
 );
+
+-- Daily facts returned by Anthropic's Cost API. Amounts are normalized from
+-- cents to USD at ingestion. These are an external reconciliation anchor, not
+-- a replacement for request-level derived costs.
+CREATE TABLE IF NOT EXISTS official_cost_daily (
+    starting_at TEXT NOT NULL,
+    ending_at TEXT NOT NULL,
+    workspace_id TEXT NOT NULL DEFAULT '',
+    cost_type TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    token_type TEXT NOT NULL DEFAULT '',
+    context_window TEXT NOT NULL DEFAULT '',
+    inference_geo TEXT NOT NULL DEFAULT '',
+    service_tier TEXT NOT NULL DEFAULT '',
+    amount_usd REAL NOT NULL,
+    observed_at REAL NOT NULL,
+    PRIMARY KEY (
+        starting_at, workspace_id, cost_type, description, model, token_type, context_window,
+        inference_geo, service_tier
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_official_cost_starting_at
+    ON official_cost_daily(starting_at);
 
 CREATE TABLE IF NOT EXISTS otel_event (
     ts REAL NOT NULL,

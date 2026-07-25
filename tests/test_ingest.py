@@ -346,6 +346,7 @@ def _table_hash(conn) -> str:
     h = hashlib.sha256()
     for table, order in (
         ("request", "request_id"),
+        ("request_iteration", "request_id,seq"),
         ("tool_call", "tool_use_id"),
         ("agent", "agent_id"),
         ("prompt", "prompt_id"),
@@ -615,7 +616,216 @@ def test_interrupted_output_depends_on_merged_stop_reason(env):
     assert rows["req_BEFORE"]["output_tok"] == 200
     assert rows["req_MID"]["output_tok"] is None
     assert all(row["is_interrupted"] == 1 for row in rows.values())
-    assert all(row["parser_version"] == 10 for row in rows.values())
+    assert all(row["parser_version"] == 15 for row in rows.values())
+    conn.close()
+
+
+def test_final_assistant_record_wins_usage_without_summing(env):
+    path = env / "project" / "split-response.jsonl"
+    path.parent.mkdir()
+    provisional = {
+        "id": "msg_SPLIT",
+        "model": "claude-fable-5",
+        "usage": _usage(inp=2, out=3, cr=71_031, w1h=5_601),
+        "stop_reason": None,
+        "content": [{"type": "text", "text": "partial"}],
+    }
+    final = {
+        "id": "msg_SPLIT",
+        "model": "claude-sonnet-5",
+        "usage": _usage(inp=4, out=17_119, cr=71_031, w1h=100_559),
+        "stop_reason": "tool_use",
+        "content": [],
+    }
+    records = [
+        _rec(40 + i, requestId="req_SPLIT", message=provisional)
+        for i in range(6)
+    ]
+    records.append(_rec(46, requestId="req_SPLIT", message=final))
+    # A completed record can also arrive first; later provisional duplicates must not win.
+    records.append(_rec(47, requestId="req_FINAL_FIRST", message=final | {"id": "msg_FINAL_FIRST"}))
+    records.extend(
+        _rec(
+            48 + i,
+            requestId="req_FINAL_FIRST",
+            message=provisional | {"id": "msg_FINAL_FIRST"},
+        )
+        for i in range(6)
+    )
+    records.extend([
+        _rec(54, requestId="req_MID_SPLIT", message={
+            "id": "msg_MID_SPLIT", "model": "claude-fable-5",
+            "usage": _usage(inp=2, out=3, cr=71_031, w1h=5_601),
+            "stop_reason": None, "content": [{"type": "text", "text": "partial"}],
+        }),
+        _rec(55, requestId="req_MID_SPLIT", message={
+            "id": "msg_MID_SPLIT", "model": "claude-fable-5",
+            "usage": _usage(inp=2, out=3, cr=71_031, w1h=5_601),
+            "stop_reason": None, "content": [{"type": "text", "text": "partial"}],
+        }),
+        _rec(56, type="user", interruptedMessageId="msg_MID_SPLIT",
+             message={"role": "user", "content": "mid-stream interruption"}),
+        _rec(57, requestId="req_PROVISIONAL_ONLY", message={
+            "id": "msg_PROVISIONAL_ONLY", "model": "claude-fable-5",
+            "usage": _usage(out=3), "stop_reason": None, "content": [],
+        }),
+        _rec(58, requestId="req_PROVISIONAL_ONLY", message={
+            "id": "msg_PROVISIONAL_ONLY", "model": "claude-fable-5",
+            "usage": _usage(out=9), "stop_reason": None, "content": [],
+        }),
+    ])
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+    rows = {
+        row["request_id"]: row
+        for row in conn.execute(
+            "SELECT request_id,model,input_tok,output_tok,cache_w5m_tok,"
+            "cache_w1h_tok,stop_reason,is_interrupted FROM request"
+        )
+    }
+    for request_id in ("req_SPLIT", "req_FINAL_FIRST"):
+        row = rows[request_id]
+        assert row["model"] == "claude-sonnet-5"
+        assert row["input_tok"] == 4
+        assert row["output_tok"] == 17_119
+        assert row["cache_w5m_tok"] + row["cache_w1h_tok"] == 100_559
+        assert row["input_tok"] != 2 * 6 + 4
+        assert row["stop_reason"] == "tool_use"
+    assert rows["req_MID_SPLIT"]["is_interrupted"] == 1
+    assert rows["req_MID_SPLIT"]["stop_reason"] is None
+    assert rows["req_MID_SPLIT"]["output_tok"] is None
+    assert rows["req_PROVISIONAL_ONLY"]["output_tok"] == 9
+    conn.close()
+
+
+def test_final_usage_iterations_are_retained_and_anomalies_quarantined(env):
+    path = env / "project" / "iterations.jsonl"
+    path.parent.mkdir()
+
+    message_iterations = [
+        {
+            "type": "message",
+            "input_tokens": 2,
+            "output_tokens": 16_518,
+            "cache_read_input_tokens": 71_031,
+            "cache_creation_input_tokens": 5_601,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 5_601,
+                "ephemeral_1h_input_tokens": 0,
+            },
+        },
+        {
+            "type": "message",
+            "input_tokens": 2,
+            "output_tokens": 601,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 94_958,
+            "cache_creation": {
+                "ephemeral_5m_input_tokens": 0,
+                "ephemeral_1h_input_tokens": 94_958,
+            },
+        },
+    ]
+    advisor = {
+        "type": "advisor_message",
+        "model": "claude-opus-4-8-20260701",
+        "input_tokens": 94_335,
+        "output_tokens": 17_252,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+        "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 0,
+        },
+    }
+    top_level = _usage(inp=4, out=17_119, cr=71_031, w1h=100_559)
+    top_level["iterations"] = [*message_iterations, advisor]
+    mismatch_usage = _usage(inp=10, out=20, cr=30, w1h=40)
+    mismatch_usage["iterations"] = [{
+        "type": "message",
+        "input_tokens": 9,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 30,
+        "cache_creation_input_tokens": 40,
+    }]
+    unknown_usage = _usage(inp=0, out=0, cr=0, w1h=0)
+    unknown_usage["iterations"] = [{
+        "type": "future_message",
+        "model": "claude-opus-4-8",
+        "input_tokens": 1,
+        "output_tokens": 1,
+    }]
+    provisional_usage = _usage(inp=2, out=3, cr=71_031, w1h=5_601)
+    provisional_usage["iterations"] = [{
+        "type": "future_provisional_type",
+        "input_tokens": 999,
+        "output_tokens": 999,
+    }]
+    records = [
+        _rec(40, requestId="req_ITER", message={
+            "id": "msg_ITER", "model": "claude-fable-5",
+            "usage": provisional_usage, "stop_reason": None, "content": [],
+        }),
+        _rec(41, requestId="req_ITER", message={
+            "id": "msg_ITER", "model": "claude-fable-5",
+            "usage": top_level, "stop_reason": "tool_use", "content": [],
+        }),
+        _rec(42, requestId="req_ITER_MISMATCH", message={
+            "id": "msg_ITER_MISMATCH", "model": "claude-fable-5",
+            "usage": mismatch_usage, "stop_reason": "end_turn", "content": [],
+        }),
+        _rec(43, requestId="req_ITER_UNKNOWN", message={
+            "id": "msg_ITER_UNKNOWN", "model": "claude-fable-5",
+            "usage": unknown_usage, "stop_reason": "end_turn", "content": [],
+        }),
+    ]
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+    request = conn.execute(
+        """SELECT input_tok,output_tok,cache_w5m_tok,cache_w1h_tok
+           FROM request WHERE request_id='req_ITER'"""
+    ).fetchone()
+    assert tuple(request) == (4, 17_119, 0, 100_559)
+    iterations = conn.execute(
+        """SELECT seq,kind,model,input_tok,output_tok,cache_w5m_tok,cache_w1h_tok
+           FROM request_iteration WHERE request_id='req_ITER' ORDER BY seq"""
+    ).fetchall()
+    assert len(iterations) == 3
+    assert iterations[0]["model"] is None
+    assert iterations[2]["kind"] == "advisor_message"
+    assert iterations[2]["model"] == "claude-opus-4-8"
+    assert tuple(conn.execute(
+        "SELECT input_tok,output_tok FROM request WHERE request_id='req_ITER_MISMATCH'"
+    ).fetchone()) == (10, 20)
+    quarantines = conn.execute(
+        "SELECT reason,raw FROM quarantine ORDER BY reason"
+    ).fetchall()
+    assert {row["reason"] for row in quarantines} == {
+        "iteration usage mismatch",
+        "unknown iteration type",
+    }
+    assert "future_provisional_type" not in "\n".join(row["raw"] for row in quarantines)
+    assert conn.execute(
+        """SELECT COUNT(*) FROM request_iteration
+           WHERE request_id='req_ITER_UNKNOWN'"""
+    ).fetchone()[0] == 0
+    health = {
+        row["check_name"]: row
+        for row in conn.execute(
+            """SELECT * FROM v_health
+               WHERE check_name IN ('iteration_usage_mismatches',
+                                    'unpriced_iteration_models')"""
+        )
+    }
+    assert health["iteration_usage_mismatches"]["status"] == "fail"
+    assert health["iteration_usage_mismatches"]["value"] == "1"
+    assert health["unpriced_iteration_models"]["status"] == "ok"
     conn.close()
 
 
@@ -661,43 +871,179 @@ def test_unknown_transcript_type_is_quarantined_and_visible(env):
     conn.close()
 
 
-def test_known_nonbilling_transcript_metadata_is_ignored(env):
+def test_known_nonbilling_metadata_is_ignored_and_permission_mode_is_retained(env):
     sess = env / "project" / "metadata.jsonl"
     sess.parent.mkdir(parents=True)
     record_types = (
+        "agent-name",
         "ai-title",
         "attachment",
+        "custom-title",
         "file-history-delta",
         "last-prompt",
         "mode",
-        "permission-mode",
+        "result",
+        "started",
     )
-    sess.write_text(
-        "\n".join(
+    records = [
+        json.dumps(
+            {
+                "type": "permission-mode",
+                "sessionId": "metadata-session",
+                "timestamp": "2026-07-20T00:00:00Z",
+                "mode": "auto",
+            }
+        ),
+        *[
             json.dumps({"type": record_type, "sessionId": "metadata-session"})
             for record_type in record_types
-        )
-        + "\n"
-    )
+        ],
+    ]
+    sess.write_text("\n".join(records) + "\n")
     archiver.run(env)
     conn = ledger.connect()
     stats = ingest.run(conn)
     assert stats.quarantined == 0
     assert conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0] == 0
+    event = conn.execute("SELECT * FROM permission_mode_event").fetchone()
+    assert event["session_id"] == "metadata-session" and event["mode"] == "auto"
+    conn.close()
+
+
+def test_permission_mode_is_assigned_as_of_each_request(env):
+    sess = env / "project" / "permission.jsonl"
+    sess.parent.mkdir(parents=True)
+    records = [
+        _rec(0, type="permission-mode", mode="default"),
+        _rec(1, type="user", message={"role": "user", "content": "first"}),
+        _rec(
+            2,
+            requestId="req-default",
+            message={
+                "id": "msg-default",
+                "model": "claude-fable-5",
+                "usage": _usage(),
+                "stop_reason": "end_turn",
+                "content": [],
+            },
+        ),
+        _rec(3, type="permission-mode", mode="auto"),
+        _rec(
+            4,
+            requestId="req-auto",
+            message={
+                "id": "msg-auto",
+                "model": "claude-fable-5",
+                "usage": _usage(),
+                "stop_reason": "end_turn",
+                "content": [],
+            },
+        ),
+    ]
+    sess.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+    rows = conn.execute(
+        """SELECT request_id,permission_mode FROM v_request_permission_mode
+           ORDER BY ts"""
+    ).fetchall()
+    assert [(row["request_id"], row["permission_mode"]) for row in rows] == [
+        ("req-default", "default"),
+        ("req-auto", "auto"),
+    ]
+    conn.close()
+
+
+def test_permission_mode_without_timestamp_uses_previous_record_across_segments(env):
+    sess = env / "project" / "permission-adjacent.jsonl"
+    sess.parent.mkdir(parents=True)
+    sess.write_text(json.dumps(_rec(0, type="user")) + "\n")
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+
+    permission = {
+        "type": "permission-mode",
+        "permissionMode": "default",
+        "sessionId": "sess-1",
+    }
+    with sess.open("a") as stream:
+        stream.write(json.dumps(permission) + "\n")
+        stream.write(json.dumps(permission) + "\n")
+        stream.write(json.dumps(_rec(2, type="user")) + "\n")
+    archiver.run(env)
+    stats = ingest.run(conn)
+
+    rows = conn.execute(
+        "SELECT ts,mode,ts_source FROM permission_mode_event"
+    ).fetchall()
+    expected_ts = dt.datetime.fromisoformat(
+        "2026-07-17T05:00:00.000+00:00"
+    ).timestamp()
+    assert [(row["ts"], row["mode"], row["ts_source"]) for row in rows] == [
+        (expected_ts, "default", "adjacent")
+    ]
+    assert stats.quarantined == 0
+    assert conn.execute(
+        """SELECT COUNT(*) FROM quarantine
+           WHERE reason LIKE '%permission-mode%'"""
+    ).fetchone()[0] == 0
+    conn.close()
+
+
+def test_permission_mode_at_file_start_uses_next_record_timestamp(env):
+    sess = env / "project" / "permission-at-head.jsonl"
+    sess.parent.mkdir(parents=True)
+    permission = {
+        "type": "permission-mode",
+        "permissionMode": "auto",
+        "sessionId": "sess-1",
+    }
+    records = [permission, _rec(7, type="user")]
+    sess.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+    archiver.run(env)
+    conn = ledger.connect()
+    stats = ingest.run(conn)
+
+    event = conn.execute(
+        "SELECT ts,mode,ts_source FROM permission_mode_event"
+    ).fetchone()
+    expected_ts = dt.datetime.fromisoformat(
+        "2026-07-17T05:00:07.000+00:00"
+    ).timestamp()
+    assert (event["ts"], event["mode"], event["ts_source"]) == (
+        expected_ts,
+        "auto",
+        "adjacent",
+    )
+    assert stats.quarantined == 0
     conn.close()
 
 
 def test_newly_known_metadata_removes_only_matching_legacy_quarantine(env):
     conn = ledger.connect()
+    legacy_permission_reasons = [
+        "ValueError(\"unknown transcript record type: 'permission-mode'\")",
+        "ValueError('permission-mode record missing session, timestamp, or mode')",
+    ]
+    for ts, reason in enumerate(legacy_permission_reasons, start=1):
+        conn.execute(
+            "INSERT INTO quarantine VALUES (?,'old',?,?)",
+            (ts, reason, '{"type":"permission-mode","truncated":'),
+        )
+    newly_ignored_types = ("agent-name", "started", "result", "custom-title")
+    for ts, record_type in enumerate(newly_ignored_types, start=3):
+        conn.execute(
+            "INSERT INTO quarantine VALUES (?,'old',?,?)",
+            (
+                ts,
+                f'ValueError("unknown transcript record type: \'{record_type}\'")',
+                json.dumps({"type": record_type}),
+            ),
+        )
     conn.execute(
-        "INSERT INTO quarantine VALUES (1,'old',?,?)",
-        (
-            "ValueError(\"unknown transcript record type: 'permission-mode'\")",
-            '{"type":"permission-mode","truncated":',
-        ),
-    )
-    conn.execute(
-        "INSERT INTO quarantine VALUES (2,'future',?,?)",
+        "INSERT INTO quarantine VALUES (7,'future',?,?)",
         (
             "ValueError(\"unknown transcript record type: 'future-record-shape'\")",
             json.dumps({"type": "future-record-shape"}),

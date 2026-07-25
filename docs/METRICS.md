@@ -15,10 +15,19 @@
 
 ## 1. 日次コスト（一次指標）
 
-- **定義**: `v_daily.cost_usd`。全requestの自前計算合計（SDK推計ではない）。
+- **定義**: `v_daily.cost_usd` はTTL既知分だけの確定額。OTel-only requestのTTL不明cache作成は
+  `cache_creation_unknown_ttl_tok`として確定額から外し、5分倍率を適用した`cost_lo_usd`と
+  1時間倍率を適用した`cost_hi_usd`で総額レンジを示す（SDK推計ではない）。
 - **単位**: USD/日。
 - **健全域**: 利用者が設定した日次予算以下。分布で語り、直近4週の p50/p90 を添える。
 - **罠**: 中断分の output は未計上（下限値）。プロンプト帰属の欠けの影響は受けない（v_daily が正）。
+  `advisor_message` / `fallback_message` のiterationはtop-level usage外なので、iteration自身の
+  モデル単価で親requestへ加算する。`message` iterationはtop-levelと重複するため加算しない。
+  OTel-onlyのTTL不明分を全額1時間書込として確定計上しない。`cost_usd`と
+  `cost_lo_usd..cost_hi_usd`を混同せず、レンジを表示できない場所では確定額と明記する。
+  OTelの`query_source=web_search_tool`は、transcript側に観測済み`server_tool_use`がなければ
+  1 request=1検索として`web_search_requests:1`を補い、$0.01の直接料金を含める。
+  推定中断費・API error露出はこの総額へ足さない。
 
 ## 2. ペース比（pace_ratio）
 
@@ -147,7 +156,9 @@
 ## 11. 計測ヘルス
 
 - **定義**: 台帳鮮度（`MAX(request.ts)` と hook活動の乖離 = state.json `stale`）・quarantine増分・
-  未知モデル（price join 不成立）・第2推定器乖離（直近48時間でrequest_id対応した
+  未知モデル（price join 不成立）・message iteration合計とtop-level usageの不一致件数・
+  非message iterationの単価未解決モデル・OTel-only TTL不明requestの件数/トークン量・
+  第2推定器乖離（直近48時間でrequest_id対応した
   OTel `cost_usd_sdk` vs 自前計算のセッション別中央値、±10%目安）。statuslineのセッション累積値は
   サブエージェント集約範囲が異なるため、この整合判定には使わない。
 - **罠**: 乖離±10%は**校正情報**でありゲートではない。stale ⚠ が出たら分析より先に計測を直す。
@@ -178,6 +189,20 @@
 - **単位**: 件、USD/暦日、cache write費に対する割合。
 - **罠**: ttl_expiryは内在証拠による分類で、介入による因果削減額の保証ではない。
   休暇・モデル変更・設定変更はregime_eventと併記し、データ不足は結論にしない。
+
+## 15. 公式日次実額との未説明残差
+
+- **定義**: `v_cost_reconciliation_daily.unexplained_residual_usd` =
+  Claude Code workspaceのCost API `tokens + web_search` − 同じUTC日のmetsuke
+  `token_cost + web_search`。`metsuke cost status`と、当日分があれば`metsuke today`に表示する。
+- **単位**: USD/UTC日。正値はmetsuke未捕捉、負値は単価・境界・更新遅延等の不整合候補。
+- **Auto mode**: `permission_mode_event`からAuto期間の見えているrequest費と構成比を併記する。
+  classifier呼出しが親requestの`cache_read_tok`等へ載るとは仮定しない。Cost APIは日次のため、
+  同日にAuto/通常が混在した残差をclassifier費へ直接帰属できず、相関観察に留める。
+- **対象外**: `code_execution`は公式実額を参考列へ保存するが残差へ入れない。外部MCP事業者の料金も
+  入れない。中断・API errorの推定レンジも別表示で、残差から機械的に控除しない。
+- **罠**: Cost APIは通常約5分遅れ、UTC境界である。組織全体ではなくClaude Code workspaceを
+  必ず指定する。Admin API非対応の個人アカウント等では利用できない。
 
 ## L. 行動レバー一覧（帰属分析はこの語彙で書く）
 

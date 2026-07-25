@@ -31,16 +31,31 @@
 | `prompt_id` | 帰属先の人間プロンプト。**NULLあり**（帰属不能な残余）。**agent行は因果帰属**: spawn元Task呼出しのプロンプトへ取込時に確定済み（[ADR 0009](adr/0009-causal-prompt-attribution.md)・parser_version 5〜）。「プロンプトのコスト」=「この指示が引き起こした総コスト」であり、走行時間帯がどのプロンプトに重なっていたかではない |
 | `ts` | epoch秒（UTC基準の絶対時刻）。transcript行は同一requestIdの最初のレコード、`source='otel'` 行はAPI完了時刻。日次集計は `date(ts,'unixepoch','localtime')` — **日次境界はローカルタイム**（METRICS.md §0） |
 | `model` | 日付サフィックス正規化済み（`claude-sonnet-5-20260203` → `claude-sonnet-5`）。`<synthetic>` はここには入らず is_synthetic=1 |
-| `input_tok` / `output_tok` / `cache_read_tok` / `cache_w5m_tok` / `cache_w1h_tok` | 4種トークン。cache書込はTTL別（5分/1時間）。**`output_tok` は中断行で NULL**（下記） |
+| `input_tok` / `output_tok` / `cache_read_tok` / `cache_w5m_tok` / `cache_w1h_tok` | 4種トークン。transcriptのcache書込はTTL別（5分/1時間）。**`output_tok` は中断行で NULL**（下記） |
+| `cache_wunknown_tok` | OTel-only requestのTTL内訳不明cache作成トークン。OTelは5分/1時間の区別を持たないため、`cache_w5m_tok` / `cache_w1h_tok`へ推測配分せずここへ保存する。transcript由来は0 |
 | `is_interrupted` | 1 = ユーザーが Esc で中断。**中断行の output_tokens は元データがプレースホルダ偽値のため NULL 化済み**。`SUM(output_tok)` は暗黙に中断分を0扱いする — 過小方向に安全だが、言及するときは「未計上あり」と付記せよ |
 | `is_synthetic` | 1 = APIエラー行（usage全ゼロ）。**ビュー v_* は除外済み**。request を直接読むときは自分で `is_synthetic=0` を付けること |
 | `on_main_path` | 分岐（リトライ/rewind）の幹フラグ。**課金分析では全枝を含める**（分岐も請求される）。物語再構成のときだけ使う |
 | `stop_reason` / `service_tier` / `speed` / `geo` | batch/fast/geo係数の根拠列 |
-| `source` | 'transcript'（一次・常に勝つ）or 'otel'（**トランスクリプト不在のリクエストのみ** — 背景機能・SDK等。cache_creationはTTL不明のためw1h=2.0x仮定で計上） |
+| `source` | 'transcript'（一次・常に勝つ）or 'otel'（**トランスクリプト不在のリクエストのみ** — 背景機能・SDK等。cache_creationはTTL不明のため確定額から除外し、5m/1h倍率によるレンジで扱う） |
 | `query_source` / `effort` / `cost_usd_sdk` | OTelタップからのenrichment（NULLあり — タップ導入2026-07-17以降＋request_id一致分のみ）。query_source例: repl_main_thread / sdk / away_summary / compact / agent:builtin:* |
 | `raw_path` | アーカイブ内の原本位置（監査用） |
 | `end_ts` | 同一requestIdの最終レコード時刻。`source='otel'` は `ts` と同値。Stage 6導入後のrebuild遡及前はNULLあり |
 | `api_duration_ms` | OTelが計測したAPI呼出し全体の時間。OTel非対応またはStage 6導入後のrebuild遡及前はNULL |
+
+### request_iteration — 1行 = 確定API応答内の1 iteration
+
+`request_id, seq` が複合主キー。`seq` は `message.usage.iterations` の0始まりの添字で、
+`kind` は `message / advisor_message / fallback_message`、`model` は日付サフィックス正規化済み
+（NULLなら親requestのモデル）である。残りはrequestと同じ5種のトークン列。
+
+- `kind='message'` の合計はtop-level usageに含まれるため、監査・整合確認用であり追加計上しない。
+- `advisor_message` / `fallback_message` はadvisorやserver-side fallbackが別モデルで行った利用量で、
+  top-level usageには含まれない。`v_request_cost` がiteration自身のモデル単価で親requestへ加算する。
+- request本体は常にtop-level usageを正とする。`message` iteration合計との不一致は
+  `quarantine` と `v_health.iteration_usage_mismatches` に残り、本体トークンを置換しない。
+- 未知kindは保存・推測計上せずquarantineへ送る。非message iterationの単価未解決モデルは
+  `v_health.unpriced_iteration_models` がfailとなり、親requestの`cost_usd`もNULLになる。
 
 ### prompt — 1行 = 人間の1プロンプト
 
@@ -76,6 +91,14 @@
 ### session
 
 `session_id PK, project, slug, git_branch, cc_version, first_ts, last_ts`
+
+### permission_mode_event
+
+`session_id, ts, mode, raw_path, ts_source`。Claude Codeの`permission-mode`レコードを保存する。
+原本には時刻がないため、同一JSONL内の直前の時刻（ファイル先頭のみ直後）を採用し、
+`ts_source='adjacent'`で推定値であることを明示する。追記セグメントをまたぐ直前時刻も保持する。
+各requestへの割当は同一sessionの直近イベントをas-of joinする。`mode='auto'`はAuto classifierの
+有効区間を示すが、classifier自身のトークン行を意味しない。
 
 ### hook_event — センサー時系列（Stage 2〜）
 
@@ -122,21 +145,27 @@ dedup_key UNIQUE, raw_json`
   `message.usage.server_tool_use` の従量単価。現在はweb searchを課金しweb fetchは0、未知toolは
   `v_health.unpriced_server_tools` で警告する。実行時間しか根拠がないcode execution等は推測計上しない。
 - `quarantine(ts, src, reason, raw)` — パース不能行（**捨てない**方針の受け皿）。健全時は増えない。
+- `official_cost_daily(...)` — Anthropic Cost APIのUTC日次実額。APIのcents文字列をUSDへ正規化。
+  workspace指定を必須にして他用途を混ぜない。immutable snapshotからrebuild可能。未知cost_type・
+  非USD・破損snapshotは生JSONをquarantineへ退避し、正常行と残りのsnapshotの取込を継続する。
 - `ingest_log` / `lineage_state` / `meta` — 取込内部状態。分析対象ではない。
 
 ## 2. ビュー（導出層 — 定義は views.sql、金額はここでのみ発生）
 
 | ビュー | 使いどころ・罠 |
 |---|---|
-| `v_request_cost` | request + UTCリクエスト日のSCD2による行別 `cost_usd`。**synthetic除外済み**。token費にbatch/Fast/geo係数を掛け、server tool費を加算。未知モデルは cost_usd NULL（SUMで消える — v_healthで必ず検知） |
+| `v_request_cost` | request + UTCリクエスト日のSCD2による行別コスト。**synthetic除外済み**。`cost_usd` / `token_cost_usd` / `cache_write_usd` はTTL既知分だけの確定額。`unknown_ttl_lo_usd` / `unknown_ttl_hi_usd` は不明TTL書込だけの5m/1h下限・上限、`cost_lo_usd` / `cost_hi_usd` はそれを確定額へ加えた総額レンジ。非message iterationは自身のモデル単価で加算し、message iterationは二重計上しない。未知モデルは全コストNULL（v_healthで必ず検知） |
 | `v_prompt_cost` | プロンプト単位のロールアップ（**サブエージェント込み**・`n_agents`/`n_agent_requests`列あり・`interrupted`フラグ）。prompt_id NULL の request は含まれない → **総額照合には使わない** |
-| `v_daily` | 日次集計（ローカルタイム境界・全request）。**総額の正はこれ** |
+| `v_daily` | 日次集計（ローカルタイム境界・全request）。`cost_usd`が確定額、`cost_lo_usd` / `cost_hi_usd`がTTL不明込みレンジ。`cache_creation_unknown_ttl_tok`も保持する |
 | `v_cache_identity` | 系譜内の恒等式 `cache_read(n+1) ≈ cache_read(n)+cache_creation(n)` の破れ（許容誤差 prev_input+16tok）と原因分類: interruption > compaction > model_switch > config_change > ttl_expiry(>3600s) > unknown（優先順に判定） |
 | `v_context_overhead` | セッション初回リクエストの合計トークン = 起動固定費（システムプロンプト＋ツール定義＋CLAUDE.md/メモリ）。**最安レバーの計測器** |
 | `v_label_coverage` | ISO週ごとの task_label 付与率・outcome 存在率＋**コスト加重**カバレッジ（METRICS §9 の分母） |
 | `v_background` | source='otel' の日次×query_source 集計 = 背景機能コストの見える化 |
+| `v_request_permission_mode` / `v_permission_mode_daily` | request時点のAuto/default等をas-of joinし、UTC日次の見えている費用を分解 |
+| `v_official_cost_daily` / `v_cost_reconciliation_daily` | Cost API実額と同一費目（tokens＋web_search）の差。code_executionは参考列のみ、外部MCPは対象外 |
 | `v_task_efficiency` | work_taskごとのプロンプト・request・agent・費用・経過時間・品質・手戻り。タスク間比較の主語であり、単一プロンプトを成果の代理にしない |
-| `v_unaccounted` / `v_counter` / `v_health` | 未計上下限推計 / 週次の中断率・revert率 / 計測ヘルス縦持ち（fail/warnは `metsuke doctor` に転記される） |
+| `v_unaccounted` / `v_api_error_exposure` | 完全欠落中断の入力下限＋出力p50/p90 / API errorの0〜同一session p90露出レンジ。どちらも確定総額へ足さない |
+| `v_counter` / `v_health` | 週次の中断率・revert率 / 計測ヘルス縦持ち（fail/warnは `metsuke doctor` に転記される） |
 
 ## 3. クエリの定石
 

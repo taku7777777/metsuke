@@ -34,7 +34,43 @@ WITH priced AS (
         ORDER BY candidate.valid_from DESC LIMIT 1
     )
     GROUP BY r.rowid
-)
+), iteration_cost AS (
+    SELECT
+        i.request_id,
+        SUM(CASE WHEN p.rowid IS NULL THEN 1 ELSE 0 END) AS unpriced,
+        SUM(
+            (
+                COALESCE(i.input_tok, 0) * p.in_usd
+                + COALESCE(i.cache_read_tok, 0) * p.in_usd * p.cache_read_x
+                + COALESCE(i.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
+                + COALESCE(i.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
+                + COALESCE(i.output_tok, 0) * p.out_usd
+            ) / 1000000.0
+            * (CASE WHEN r.service_tier = 'batch' THEN p.batch_x ELSE 1.0 END)
+            * (CASE WHEN r.speed = 'fast' THEN p.fast_x ELSE 1.0 END)
+            * (CASE WHEN r.geo LIKE 'us%' THEN p.geo_us_x ELSE 1.0 END)
+        ) AS token_cost_usd,
+        SUM(
+            (
+                COALESCE(i.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
+                + COALESCE(i.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
+            ) / 1000000.0
+            * (CASE WHEN r.service_tier = 'batch' THEN p.batch_x ELSE 1.0 END)
+            * (CASE WHEN r.speed = 'fast' THEN p.fast_x ELSE 1.0 END)
+            * (CASE WHEN r.geo LIKE 'us%' THEN p.geo_us_x ELSE 1.0 END)
+        ) AS cache_write_usd
+    FROM request_iteration i
+    JOIN request r ON r.request_id=i.request_id
+    LEFT JOIN price p ON p.rowid = (
+        SELECT candidate.rowid FROM price candidate
+        WHERE candidate.model=COALESCE(i.model,r.model)
+          AND date(r.ts,'unixepoch')>=candidate.valid_from
+          AND (candidate.valid_to IS NULL OR date(r.ts,'unixepoch')<candidate.valid_to)
+        ORDER BY candidate.valid_from DESC LIMIT 1
+    )
+    WHERE i.kind!='message' AND r.is_synthetic=0
+    GROUP BY i.request_id
+), known_cost AS (
 SELECT
     r.*,
     p.in_usd, p.out_usd, p.cache_read_x, p.cache_w5m_x, p.cache_w1h_x,
@@ -47,8 +83,9 @@ SELECT
             + COALESCE(r.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
             + COALESCE(r.output_tok, 0) * p.out_usd
         ) / 1000000.0
-    )
-    * p.price_factor AS token_cost_usd,
+    ) * p.price_factor
+    + CASE WHEN COALESCE(ic.unpriced, 0)>0 THEN NULL
+           ELSE COALESCE(ic.token_cost_usd, 0) END AS token_cost_usd,
     COALESCE(s.server_tool_usd, 0) AS server_tool_usd,
     (
         (
@@ -58,14 +95,36 @@ SELECT
             + COALESCE(r.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
             + COALESCE(r.output_tok, 0) * p.out_usd
         ) / 1000000.0
-    ) * p.price_factor + COALESCE(s.server_tool_usd, 0) AS cost_usd,
+    ) * p.price_factor
+    + CASE WHEN COALESCE(ic.unpriced, 0)>0 THEN NULL
+           ELSE COALESCE(ic.token_cost_usd, 0) END
+    + COALESCE(s.server_tool_usd, 0) AS cost_usd,
     (
-        COALESCE(r.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
-        + COALESCE(r.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
-    ) / 1000000.0 * p.price_factor AS cache_write_usd
+        (
+            COALESCE(r.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
+            + COALESCE(r.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
+        ) / 1000000.0 * p.price_factor
+        + CASE WHEN COALESCE(ic.unpriced, 0)>0 THEN NULL
+               ELSE COALESCE(ic.cache_write_usd, 0) END
+    ) AS cache_write_usd
 FROM request r
 JOIN priced p ON p.request_rowid = r.rowid
-LEFT JOIN server_cost s ON s.request_rowid = r.rowid;
+LEFT JOIN server_cost s ON s.request_rowid = r.rowid
+LEFT JOIN iteration_cost ic ON ic.request_id = r.request_id
+)
+SELECT
+    k.*,
+    COALESCE(k.cache_wunknown_tok,0) * k.in_usd * k.cache_w5m_x
+        / 1000000.0 * k.price_factor AS unknown_ttl_lo_usd,
+    COALESCE(k.cache_wunknown_tok,0) * k.in_usd * k.cache_w1h_x
+        / 1000000.0 * k.price_factor AS unknown_ttl_hi_usd,
+    k.cost_usd
+        + COALESCE(k.cache_wunknown_tok,0) * k.in_usd * k.cache_w5m_x
+          / 1000000.0 * k.price_factor AS cost_lo_usd,
+    k.cost_usd
+        + COALESCE(k.cache_wunknown_tok,0) * k.in_usd * k.cache_w1h_x
+          / 1000000.0 * k.price_factor AS cost_hi_usd
+FROM known_cost k;
 
 DROP VIEW IF EXISTS v_prompt_cost;
 CREATE VIEW v_prompt_cost AS
@@ -79,7 +138,10 @@ SELECT
     SUM(COALESCE(r.output_tok, 0)) AS output_tok,
     SUM(r.cache_read_tok) AS cache_read_tok,
     SUM(r.cache_w5m_tok + r.cache_w1h_tok) AS cache_creation_tok,
+    SUM(COALESCE(r.cache_wunknown_tok,0)) AS cache_creation_unknown_ttl_tok,
     SUM(r.cost_usd) AS cost_usd,
+    SUM(r.cost_lo_usd) AS cost_lo_usd,
+    SUM(r.cost_hi_usd) AS cost_hi_usd,
     MAX(r.is_interrupted) AS interrupted
 FROM v_request_cost r
 WHERE r.prompt_id IS NOT NULL
@@ -91,12 +153,113 @@ SELECT
     date(ts, 'unixepoch', 'localtime') AS day,   -- day boundary = local time (METRICS.md)
     COUNT(*) AS n_requests,
     SUM(cost_usd) AS cost_usd,
+    SUM(cost_lo_usd) AS cost_lo_usd,
+    SUM(cost_hi_usd) AS cost_hi_usd,
     SUM(cache_read_tok) AS cache_read_tok,
     SUM(cache_w5m_tok + cache_w1h_tok) AS cache_creation_tok,
+    SUM(COALESCE(cache_wunknown_tok,0)) AS cache_creation_unknown_ttl_tok,
     SUM(input_tok) AS input_tok,
     SUM(COALESCE(output_tok, 0)) AS output_tok
 FROM v_request_cost
 GROUP BY day;
+
+DROP VIEW IF EXISTS v_request_permission_mode;
+CREATE VIEW v_request_permission_mode AS
+SELECT
+    r.*,
+    (
+        SELECT p.mode
+        FROM permission_mode_event p
+        WHERE p.session_id=r.session_id AND p.ts<=r.ts
+        ORDER BY p.ts DESC, p.mode DESC
+        LIMIT 1
+    ) AS permission_mode
+FROM v_request_cost r;
+
+DROP VIEW IF EXISTS v_permission_mode_daily;
+CREATE VIEW v_permission_mode_daily AS
+SELECT
+    date(ts,'unixepoch') AS day_utc,
+    COALESCE(permission_mode,'unknown') AS permission_mode,
+    COUNT(*) AS n_requests,
+    SUM(cost_usd) AS visible_cost_usd
+FROM v_request_permission_mode
+GROUP BY day_utc, COALESCE(permission_mode,'unknown');
+
+DROP VIEW IF EXISTS v_official_cost_daily;
+CREATE VIEW v_official_cost_daily AS
+SELECT
+    substr(starting_at,1,10) AS day_utc,
+    workspace_id,
+    cost_type,
+    SUM(amount_usd) AS amount_usd,
+    MAX(observed_at) AS observed_at
+FROM official_cost_daily
+GROUP BY day_utc, workspace_id, cost_type;
+
+-- Reconcile only like-for-like Anthropic costs. Code execution and external MCP
+-- charges are deliberately outside this view. A positive residual means the
+-- official daily bill contains cost that request-level metsuke did not explain.
+DROP VIEW IF EXISTS v_cost_reconciliation_daily;
+CREATE VIEW v_cost_reconciliation_daily AS
+WITH ledger_daily AS (
+    SELECT
+        date(r.ts,'unixepoch') AS day_utc,
+        SUM(r.token_cost_usd) AS ledger_token_usd,
+        SUM(
+            COALESCE(CAST(json_extract(r.server_tool_use,'$.web_search_requests') AS REAL),0)
+            * COALESCE((
+                SELECT p.usd_per_unit FROM price_server_tool p
+                WHERE p.tool='web_search_requests'
+                  AND date(r.ts,'unixepoch')>=p.valid_from
+                  AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)
+                ORDER BY p.valid_from DESC LIMIT 1
+            ),0)
+        ) AS ledger_web_search_usd
+    FROM v_request_cost r
+    GROUP BY day_utc
+), official_daily AS (
+    SELECT
+        day_utc,
+        workspace_id,
+        SUM(CASE WHEN cost_type='tokens' THEN amount_usd ELSE 0 END) AS official_token_usd,
+        SUM(CASE WHEN cost_type='web_search' THEN amount_usd ELSE 0 END)
+            AS official_web_search_usd,
+        SUM(CASE WHEN cost_type='code_execution' THEN amount_usd ELSE 0 END)
+            AS official_code_execution_usd,
+        MAX(observed_at) AS observed_at
+    FROM v_official_cost_daily
+    GROUP BY day_utc,workspace_id
+), mode_daily AS (
+    SELECT
+        day_utc,
+        SUM(CASE WHEN permission_mode='auto' THEN visible_cost_usd ELSE 0 END)
+            AS auto_visible_usd,
+        SUM(CASE WHEN permission_mode='unknown' THEN visible_cost_usd ELSE 0 END)
+            AS unknown_mode_visible_usd,
+        SUM(visible_cost_usd) AS total_visible_usd
+    FROM v_permission_mode_daily
+    GROUP BY day_utc
+)
+SELECT
+    o.day_utc,
+    o.workspace_id,
+    COALESCE(l.ledger_token_usd,0) AS ledger_token_usd,
+    COALESCE(l.ledger_web_search_usd,0) AS ledger_web_search_usd,
+    o.official_token_usd,
+    o.official_web_search_usd,
+    o.official_code_execution_usd,
+    (
+        o.official_token_usd + o.official_web_search_usd
+        - COALESCE(l.ledger_token_usd,0) - COALESCE(l.ledger_web_search_usd,0)
+    ) AS unexplained_residual_usd,
+    COALESCE(m.auto_visible_usd,0) AS auto_visible_usd,
+    COALESCE(m.unknown_mode_visible_usd,0) AS unknown_mode_visible_usd,
+    COALESCE(m.total_visible_usd,0) AS total_visible_usd,
+    o.observed_at
+FROM official_daily o
+LEFT JOIN ledger_daily l USING(day_utc)
+LEFT JOIN mode_daily m USING(day_utc);
 
 -- Cache-lineage identity: cache_read(n+1) = cache_read(n) + cache_creation(n).
 -- A break is a signal (TTL expiry / rewrite / model switch), classified from
@@ -190,7 +353,21 @@ GROUP BY iso_week;
 
 DROP VIEW IF EXISTS v_unaccounted;
 CREATE VIEW v_unaccounted AS
-WITH lost AS (
+WITH ranked_output AS (
+    SELECT model,output_tok,
+           ROW_NUMBER() OVER (PARTITION BY model ORDER BY output_tok) AS rn,
+           COUNT(*) OVER (PARTITION BY model) AS n
+    FROM request
+    WHERE is_synthetic=0 AND output_tok IS NOT NULL AND output_tok>=0
+      AND model IS NOT NULL
+), output_stats AS (
+    SELECT model,
+           AVG(CASE WHEN rn IN ((n+1)/2,(n+2)/2) THEN output_tok END) AS p50_output_tok,
+           MIN(CASE WHEN rn>=CAST(0.9*n+0.999999 AS INTEGER) THEN output_tok END)
+               AS p90_output_tok
+    FROM ranked_output
+    GROUP BY model
+), lost AS (
     SELECT p.prompt_id,p.session_id,p.ts,
            (SELECT r.request_id FROM request r
             WHERE r.session_id=p.session_id AND r.ts<=p.ts AND r.is_synthetic=0
@@ -204,9 +381,52 @@ SELECT date(l.ts,'unixepoch','localtime') AS day,
        strftime('%Y-%m',l.ts,'unixepoch') AS month_utc,
        COUNT(*) AS n_lost_interruptions,
        SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
-            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)) AS input_side_lower_usd
+            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)) AS input_side_lower_usd,
+       SUM(COALESCE(s.p50_output_tok*r.out_usd*r.price_factor/1000000.0,0))
+           AS output_p50_estimate_usd,
+       SUM(COALESCE(s.p90_output_tok*r.out_usd*r.price_factor/1000000.0,0))
+           AS output_p90_estimate_usd,
+       SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
+            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)
+            + COALESCE(s.p50_output_tok*r.out_usd*r.price_factor/1000000.0,0))
+           AS estimated_total_usd,
+       SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
+            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)
+            + COALESCE(s.p90_output_tok*r.out_usd*r.price_factor/1000000.0,0))
+           AS high_total_usd
 FROM lost l
 LEFT JOIN v_request_cost r ON r.request_id=l.prev_request_id
+LEFT JOIN output_stats s ON s.model=r.model
+GROUP BY day;
+
+-- api_error has no trustworthy usage payload. This is a request-equivalent
+-- exposure range based on successful requests in the same session, not a claim
+-- that Anthropic billed the failed attempt.
+DROP VIEW IF EXISTS v_api_error_exposure;
+CREATE VIEW v_api_error_exposure AS
+WITH ranked AS (
+    SELECT session_id,cost_usd,
+           ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY cost_usd) AS rn,
+           COUNT(*) OVER (PARTITION BY session_id) AS n
+    FROM v_request_cost
+    WHERE session_id IS NOT NULL AND cost_usd IS NOT NULL
+), stats AS (
+    SELECT session_id,
+           AVG(CASE WHEN rn IN ((n+1)/2,(n+2)/2) THEN cost_usd END) AS p50_cost_usd,
+           MIN(CASE WHEN rn>=CAST(0.9*n+0.999999 AS INTEGER) THEN cost_usd END)
+               AS p90_cost_usd
+    FROM ranked
+    GROUP BY session_id
+)
+SELECT
+    date(e.ts,'unixepoch','localtime') AS day,
+    COUNT(*) AS n_api_errors,
+    0.0 AS lower_usd,
+    SUM(COALESCE(s.p50_cost_usd,0)) AS p50_exposure_usd,
+    SUM(COALESCE(s.p90_cost_usd,s.p50_cost_usd,0)) AS p90_exposure_usd
+FROM otel_event e
+LEFT JOIN stats s ON s.session_id=e.session_id
+WHERE e.kind='api_error'
 GROUP BY day;
 
 DROP VIEW IF EXISTS v_counter;
@@ -300,6 +520,28 @@ WITH gaps AS (
           AND date(r.ts,'unixepoch')>=p.valid_from
           AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)
       )
+), iteration_mismatches AS (
+    SELECT COUNT(DISTINCT json_extract(raw,'$.request_id')) AS n
+    FROM quarantine
+    WHERE reason='iteration usage mismatch'
+), unpriced_iteration_models AS (
+    SELECT
+        COUNT(DISTINCT COALESCE(i.model,r.model)) AS n,
+        GROUP_CONCAT(DISTINCT COALESCE(i.model,r.model)) AS models
+    FROM request_iteration i
+    JOIN request r ON r.request_id=i.request_id
+    WHERE i.kind!='message'
+      AND COALESCE(i.model,r.model) IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM price p
+        WHERE p.model=COALESCE(i.model,r.model)
+          AND date(r.ts,'unixepoch')>=p.valid_from
+          AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)
+      )
+), otel_ttl_unknown AS (
+    SELECT COUNT(*) AS n,COALESCE(SUM(cache_wunknown_tok),0) AS tokens
+    FROM request
+    WHERE source='otel' AND cache_wunknown_tok>0
 ), task_coverage AS (
     SELECT COUNT(*) AS n,
            SUM(outcome IS NOT NULL) AS outcomes,
@@ -347,6 +589,18 @@ FROM (SELECT COUNT(DISTINCT r.model) n,GROUP_CONCAT(DISTINCT r.model) models
         SELECT 1 FROM price p WHERE p.model=r.model
           AND date(r.ts,'unixepoch')>=p.valid_from
           AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)))
+UNION ALL
+SELECT 'iteration_usage_mismatches',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,
+       CAST(n AS TEXT),'requests whose message iterations differ from top-level usage'
+FROM iteration_mismatches
+UNION ALL
+SELECT 'unpriced_iteration_models',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,
+       CAST(n AS TEXT),COALESCE(models,'none')
+FROM unpriced_iteration_models
+UNION ALL
+SELECT 'otel_unknown_cache_ttl',CASE WHEN n=0 THEN 'ok' ELSE 'warn' END,
+       CAST(n AS TEXT),printf('%d tokens with unknown 5m/1h TTL split',tokens)
+FROM otel_ttl_unknown
 UNION ALL
 SELECT 'price_range_overlap',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,CAST(n AS TEXT),
        'overlapping SCD2 price periods'

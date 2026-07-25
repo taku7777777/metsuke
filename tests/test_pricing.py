@@ -42,7 +42,23 @@ def test_current_scd2_prices_and_bundled_refresh(tmp_path, monkeypatch):
     ).fetchone()[0] == 1.1
     assert conn.execute(
         "SELECT value FROM meta WHERE key='bundled_price_version'"
-    ).fetchone()[0] == "2026-07-20"
+    ).fetchone()[0] == "2026-07-25"
+    opus5 = conn.execute(
+        """SELECT valid_from,in_usd,out_usd,cache_read_x,cache_w5m_x,cache_w1h_x,fast_x
+           FROM price WHERE model='claude-opus-5'"""
+    ).fetchone()
+    assert tuple(opus5) == ("2026-01-01", 5.0, 25.0, 0.1, 1.25, 2.0, 2.0)
+    observed_models = {
+        "claude-opus-4-8",
+        "claude-fable-5",
+        "claude-haiku-4-5",
+        "claude-sonnet-5",
+        "claude-opus-5",
+    }
+    bundled_models = {
+        row[0] for row in conn.execute("SELECT DISTINCT model FROM price")
+    }
+    assert observed_models <= bundled_models
     conn.execute(
         "UPDATE price SET in_usd=999 WHERE model='claude-sonnet-5' AND valid_from='2026-01-01'"
     )
@@ -87,6 +103,7 @@ def test_period_prices_fast_models_and_server_tools(tmp_path, monkeypatch):
     _request(conn, "opus47-fast", _stamp("2026-07-20T12:00:00+00:00"), "claude-opus-4-7", speed="fast")
     _request(conn, "opus47-retired", _stamp("2026-07-25T12:00:00+00:00"), "claude-opus-4-7", speed="fast")
     _request(conn, "opus48-fast", _stamp("2026-07-20T12:00:00+00:00"), "claude-opus-4-8", speed="fast")
+    _request(conn, "opus5", _stamp("2026-07-24T12:00:00+00:00"), "claude-opus-5")
     _request(
         conn,
         "tools",
@@ -107,6 +124,7 @@ def test_period_prices_fast_models_and_server_tools(tmp_path, monkeypatch):
     assert costs["opus47-fast"]["cost_usd"] == pytest.approx(30.0)
     assert costs["opus47-retired"]["cost_usd"] == pytest.approx(5.0)
     assert costs["opus48-fast"]["cost_usd"] == pytest.approx(10.0)
+    assert costs["opus5"]["cost_usd"] == pytest.approx(5.0)
     assert costs["tools"]["token_cost_usd"] == pytest.approx(2.0)
     assert costs["tools"]["server_tool_usd"] == pytest.approx(0.02)
     assert costs["tools"]["cost_usd"] == pytest.approx(2.02)
@@ -127,6 +145,32 @@ def test_unpriced_server_tool_is_visible_in_health(tmp_path, monkeypatch):
         "SELECT * FROM v_health WHERE check_name='unpriced_server_tools'"
     ).fetchone()
     assert row["status"] == "warn" and "code_execution_requests" in row["detail"]
+    conn.close()
+
+
+def test_unpriced_nonmessage_iteration_fails_health_and_request_cost(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    stamp = _stamp("2026-07-20T12:00:00+00:00")
+    _request(conn, "advisor", stamp, "claude-sonnet-5")
+    conn.execute(
+        """INSERT INTO request_iteration
+           (request_id,seq,kind,model,input_tok,output_tok,cache_read_tok,
+            cache_w5m_tok,cache_w1h_tok)
+           VALUES ('advisor',0,'advisor_message','future-advisor',1,1,0,0,0)"""
+    )
+    health = conn.execute(
+        """SELECT status,value,detail FROM v_health
+           WHERE check_name='unpriced_iteration_models'"""
+    ).fetchone()
+    assert health["status"] == "fail"
+    assert health["value"] == "1"
+    assert "future-advisor" in health["detail"]
+    assert conn.execute(
+        "SELECT cost_usd FROM v_request_cost WHERE request_id='advisor'"
+    ).fetchone()[0] is None
     conn.close()
 
 
@@ -185,7 +229,7 @@ def test_prices_cli_reports_version_and_effective_rows(tmp_path, monkeypatch, ca
     assert cli.main(["prices", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["source"] == "bundled_file"
-    assert result["bundled_version"] == "2026-07-20"
+    assert result["bundled_version"] == "2026-07-25"
     assert result["range_status"]["status"] == "ok"
     current = {row["model"]: row for row in result["models"]}
     assert current["claude-sonnet-5"]["in_usd"] == 2.0

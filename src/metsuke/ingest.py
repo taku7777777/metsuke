@@ -28,26 +28,30 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import archiver, config, ledger
+from . import archiver, config, ledger, official_cost
 from .redaction import REDACTION_VERSION, redact
 
-PARSER_VERSION = 10
+PARSER_VERSION = 15
 _MODEL_DATE_SUFFIX = re.compile(r"-\d{8}$")
+_ITERATION_KINDS = {"message", "advisor_message", "fallback_message"}
 _TASK_NOTIFICATION_HEAD = re.compile(
     r"\A\s*(?:\[SYSTEM NOTIFICATION[^\]]*\]\s*)?<task-notification>"
 )
 _TOOL_USE_ID = re.compile(r"<tool-use-id>([^<]+)</tool-use-id>")
 _TASK_ID = re.compile(r"<task-id>([0-9a-f]+)</task-id>")
 _IGNORED_TRANSCRIPT_TYPES = {
+    "agent-name",
     "ai-title",
     "attachment",
+    "custom-title",
     "file-history-delta",
     "file-history-snapshot",
     "last-prompt",
     "mode",
-    "permission-mode",
     "progress",
     "queue-operation",
+    "result",
+    "started",
     "summary",
     "system",
 }
@@ -66,8 +70,11 @@ def _purge_now_ignored_quarantine(conn) -> None:
     """Drop only legacy unknown-type quarantines now classified as metadata."""
     reasons = [
         repr(ValueError(f"unknown transcript record type: {record_type!r}"))
-        for record_type in sorted(_IGNORED_TRANSCRIPT_TYPES)
+        for record_type in sorted(_IGNORED_TRANSCRIPT_TYPES | {"permission-mode"})
     ]
+    reasons.append(
+        repr(ValueError("permission-mode record missing session, timestamp, or mode"))
+    )
     placeholders = ",".join("?" for _ in reasons)
     conn.execute(
         f"""DELETE FROM quarantine
@@ -152,6 +159,7 @@ def run(conn=None, from_start: bool = False) -> IngestStats:
         _derive_judgments(conn)
         _derive_commits(conn)
         _derive_otel(conn)
+        official_cost.ingest(conn)
         conn.execute(
             "INSERT OR REPLACE INTO meta VALUES ('redaction_version', ?)",
             (str(REDACTION_VERSION),),
@@ -204,13 +212,21 @@ def run(conn=None, from_start: bool = False) -> IngestStats:
             )
             stats.quarantined += 1
             continue
+        generation = int(entry.get("gen", 1))
+        state_row = conn.execute(
+            """SELECT last_ts FROM transcript_file_state
+               WHERE raw_path=? AND generation=?""",
+            (entry["path"], generation),
+        ).fetchone()
+        previous_ts = state_row["last_ts"] if state_row else None
+
+        parsed = []
         for line in raw.splitlines():
             if not line.strip():
                 continue
             stats.records += 1
             try:
-                rec = json.loads(line)
-                _ingest_record(conn, rec, ctx, entry["path"], known, stats, state)
+                parsed.append((line, json.loads(line)))
             except Exception as e:  # quarantine, never drop
                 conn.execute(
                     "INSERT INTO quarantine VALUES (?,?,?,?)",
@@ -220,6 +236,58 @@ def run(conn=None, from_start: bool = False) -> IngestStats:
                     ),
                 )
                 stats.quarantined += 1
+
+        # permission-mode records have no timestamp.  Keep the closest earlier
+        # observed timestamp, including across archived segments; only a record
+        # at the beginning of a file falls back to the closest later timestamp.
+        next_timestamps: list[float | None] = [None] * len(parsed)
+        next_ts = None
+        for index in range(len(parsed) - 1, -1, -1):
+            next_timestamps[index] = next_ts
+            observed_ts = _ts(parsed[index][1])
+            if observed_ts is not None:
+                next_ts = observed_ts
+
+        for index, (line, rec) in enumerate(parsed):
+            observed_ts = _ts(rec)
+            inferred_ts = None
+            if rec.get("type") == "permission-mode" and observed_ts is None:
+                inferred_ts = (
+                    previous_ts
+                    if previous_ts is not None
+                    else next_timestamps[index]
+                )
+            try:
+                _ingest_record(
+                    conn,
+                    rec,
+                    ctx,
+                    entry["path"],
+                    known,
+                    stats,
+                    state,
+                    inferred_ts=inferred_ts,
+                )
+            except Exception as e:  # quarantine, never drop
+                conn.execute(
+                    "INSERT INTO quarantine VALUES (?,?,?,?)",
+                    (
+                        time.time(), entry["path"], repr(e)[:200],
+                        _quarantine_text(line),
+                    ),
+                )
+                stats.quarantined += 1
+            if observed_ts is not None:
+                previous_ts = observed_ts
+
+        if previous_ts is not None:
+            conn.execute(
+                """INSERT INTO transcript_file_state(raw_path,generation,last_ts)
+                   VALUES (?,?,?)
+                   ON CONFLICT(raw_path,generation) DO UPDATE SET
+                     last_ts=excluded.last_ts""",
+                (entry["path"], generation, previous_ts),
+            )
 
     _derive_workflow_links(conn)
     _derive_prompt_attribution(conn)
@@ -243,6 +311,7 @@ def run(conn=None, from_start: bool = False) -> IngestStats:
     _derive_judgments(conn)
     _derive_commits(conn)
     _derive_otel(conn)
+    official_cost.ingest(conn)
     conn.execute(
         "INSERT OR REPLACE INTO meta VALUES ('redaction_version', ?)",
         (str(REDACTION_VERSION),),
@@ -481,13 +550,22 @@ def _ingest_meta_json(conn, entry, stats) -> None:
 
 
 def _ingest_record(
-    conn, rec: dict, ctx: dict, rel: str, known: set, stats: IngestStats, state: dict
+    conn,
+    rec: dict,
+    ctx: dict,
+    rel: str,
+    known: set,
+    stats: IngestStats,
+    state: dict,
+    *,
+    inferred_ts: float | None = None,
 ) -> None:
     rtype = rec.get("type")
     session_id = rec.get("sessionId") or ctx["session_id"]
     agent_id = rec.get("agentId") or ctx["agent_id"]
     lineage = f"{session_id}/{agent_id}" if agent_id else session_id
-    ts = _ts(rec)
+    observed_ts = _ts(rec)
+    ts = observed_ts if observed_ts is not None else inferred_ts
 
     if session_id:
         conn.execute(
@@ -513,6 +591,22 @@ def _ingest_record(
         if rec.get("promptId"):
             state[lineage] = rec["promptId"]
         _ingest_user(conn, rec, session_id, agent_id, ts)
+    elif rtype == "permission-mode":
+        mode = rec.get("mode") or rec.get("permissionMode")
+        if not session_id or ts is None or not isinstance(mode, str) or not mode.strip():
+            raise ValueError("permission-mode record missing session, timestamp, or mode")
+        conn.execute(
+            """INSERT OR IGNORE INTO permission_mode_event
+               (session_id,ts,mode,raw_path,ts_source)
+               VALUES (?,?,?,?,?)""",
+            (
+                session_id,
+                ts,
+                mode.strip(),
+                rel,
+                "observed" if observed_ts is not None else "adjacent",
+            ),
+        )
     elif rtype not in _IGNORED_TRANSCRIPT_TYPES:
         raise ValueError(f"unknown transcript record type: {rtype!r}")
 
@@ -525,6 +619,9 @@ def _ingest_assistant(
     request_id = rec.get("requestId") or msg.get("id")
     if not request_id or usage is None:
         raise ValueError("assistant record missing request id or usage")
+    existing_request = conn.execute(
+        "SELECT source,stop_reason FROM request WHERE request_id=?", (request_id,)
+    ).fetchone()
     prompt_id = rec.get("promptId") or state.get(lineage)
     model = _norm_model(msg.get("model"))
     synthetic = 1 if (msg.get("model") == "<synthetic>" or rec.get("isApiErrorMessage")) else 0
@@ -558,20 +655,53 @@ def _ingest_assistant(
              lineage_id=CASE WHEN request.source='otel' THEN excluded.lineage_id ELSE request.lineage_id END,
              prompt_id=CASE WHEN request.source='otel' THEN excluded.prompt_id ELSE request.prompt_id END,
              ts=CASE WHEN request.source='otel' THEN excluded.ts ELSE request.ts END,
-             model=CASE WHEN request.source='otel' THEN excluded.model ELSE request.model END,
-             input_tok=CASE WHEN request.source='otel' THEN excluded.input_tok ELSE request.input_tok END,
+             model=CASE WHEN request.source='otel' THEN excluded.model
+                        WHEN excluded.stop_reason IS NOT NULL
+                             AND request.stop_reason IS NULL THEN excluded.model
+                        ELSE request.model END,
+             input_tok=CASE WHEN request.source='otel' THEN excluded.input_tok
+                            WHEN excluded.stop_reason IS NOT NULL
+                                 AND request.stop_reason IS NULL THEN excluded.input_tok
+                            ELSE request.input_tok END,
              output_tok=CASE WHEN request.source='otel' THEN excluded.output_tok
+                             WHEN excluded.stop_reason IS NOT NULL
+                                  AND request.stop_reason IS NULL THEN excluded.output_tok
                              WHEN request.is_interrupted=1
                                   AND COALESCE(excluded.stop_reason,
                                                request.stop_reason) IS NULL THEN NULL
-                             ELSE MAX(COALESCE(request.output_tok,0),COALESCE(excluded.output_tok,0)) END,
-             cache_read_tok=CASE WHEN request.source='otel' THEN excluded.cache_read_tok ELSE request.cache_read_tok END,
-             cache_w5m_tok=CASE WHEN request.source='otel' THEN excluded.cache_w5m_tok ELSE request.cache_w5m_tok END,
-             cache_w1h_tok=CASE WHEN request.source='otel' THEN excluded.cache_w1h_tok ELSE request.cache_w1h_tok END,
-             server_tool_use=CASE WHEN request.source='otel' THEN excluded.server_tool_use ELSE request.server_tool_use END,
-             service_tier=CASE WHEN request.source='otel' THEN excluded.service_tier ELSE request.service_tier END,
-             speed=CASE WHEN request.source='otel' THEN excluded.speed ELSE request.speed END,
-             geo=CASE WHEN request.source='otel' THEN excluded.geo ELSE request.geo END,
+                             ELSE MAX(COALESCE(request.output_tok,0),
+                                      COALESCE(excluded.output_tok,0)) END,
+             cache_read_tok=CASE WHEN request.source='otel' THEN excluded.cache_read_tok
+                                 WHEN excluded.stop_reason IS NOT NULL
+                                      AND request.stop_reason IS NULL THEN excluded.cache_read_tok
+                                 ELSE request.cache_read_tok END,
+             cache_w5m_tok=CASE WHEN request.source='otel' THEN excluded.cache_w5m_tok
+                                WHEN excluded.stop_reason IS NOT NULL
+                                     AND request.stop_reason IS NULL THEN excluded.cache_w5m_tok
+                                ELSE request.cache_w5m_tok END,
+             cache_w1h_tok=CASE WHEN request.source='otel' THEN excluded.cache_w1h_tok
+                                WHEN excluded.stop_reason IS NOT NULL
+                                     AND request.stop_reason IS NULL THEN excluded.cache_w1h_tok
+                                ELSE request.cache_w1h_tok END,
+             cache_wunknown_tok=CASE WHEN request.source='otel'
+                                     THEN excluded.cache_wunknown_tok
+                                     ELSE request.cache_wunknown_tok END,
+             server_tool_use=CASE WHEN request.source='otel' THEN excluded.server_tool_use
+                                  WHEN excluded.stop_reason IS NOT NULL
+                                       AND request.stop_reason IS NULL THEN excluded.server_tool_use
+                                  ELSE request.server_tool_use END,
+             service_tier=CASE WHEN request.source='otel' THEN excluded.service_tier
+                               WHEN excluded.stop_reason IS NOT NULL
+                                    AND request.stop_reason IS NULL THEN excluded.service_tier
+                               ELSE request.service_tier END,
+             speed=CASE WHEN request.source='otel' THEN excluded.speed
+                        WHEN excluded.stop_reason IS NOT NULL
+                             AND request.stop_reason IS NULL THEN excluded.speed
+                        ELSE request.speed END,
+             geo=CASE WHEN request.source='otel' THEN excluded.geo
+                      WHEN excluded.stop_reason IS NOT NULL
+                           AND request.stop_reason IS NULL THEN excluded.geo
+                      ELSE request.geo END,
              stop_reason=CASE WHEN request.source='otel' THEN excluded.stop_reason
                               ELSE COALESCE(excluded.stop_reason,request.stop_reason) END,
              is_synthetic=CASE WHEN request.source='otel' THEN excluded.is_synthetic ELSE request.is_synthetic END,
@@ -611,6 +741,18 @@ def _ingest_assistant(
             ts,
         ),
     )
+    accepts_final_usage = (
+        msg.get("stop_reason") is not None
+        and (
+            existing_request is None
+            or existing_request["source"] == "otel"
+            or existing_request["stop_reason"] is None
+        )
+    )
+    if accepts_final_usage:
+        _ingest_iterations(
+            conn, request_id, usage, model, ts, rel, known, stats
+        )
     # tool_use blocks: register calls (name lives here, results arrive in user records)
     content = msg.get("content")
     if isinstance(content, list):
@@ -636,6 +778,115 @@ def _ingest_assistant(
                         block.get("name"), ts, file_path, lines_changed,
                     ),
                 )
+
+
+def _quarantine_iteration_issue(
+    conn, stats: IngestStats, rel: str, reason: str, detail: dict
+) -> None:
+    raw = json.dumps(detail, sort_keys=True, separators=(",", ":"))
+    conn.execute(
+        """INSERT INTO quarantine(ts,src,reason,raw)
+           SELECT ?,?,?,?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM quarantine WHERE reason=? AND raw=?
+           )""",
+        (time.time(), rel, reason, raw, reason, raw),
+    )
+    stats.quarantined += conn.execute("SELECT changes()").fetchone()[0]
+
+
+def _ingest_iterations(
+    conn,
+    request_id: str,
+    usage: dict,
+    request_model: str | None,
+    ts: float | None,
+    rel: str,
+    known: set,
+    stats: IngestStats,
+) -> None:
+    iterations = usage.get("iterations")
+    if iterations is None:
+        conn.execute("DELETE FROM request_iteration WHERE request_id=?", (request_id,))
+        return
+    if not isinstance(iterations, list):
+        raise ValueError("assistant usage iterations is not a list")
+
+    rows = []
+    message_totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+    }
+    for seq, iteration in enumerate(iterations):
+        if not isinstance(iteration, dict):
+            raise ValueError(f"assistant usage iteration {seq} is not an object")
+        kind = iteration.get("type")
+        if kind not in _ITERATION_KINDS:
+            _quarantine_iteration_issue(
+                conn,
+                stats,
+                rel,
+                "unknown iteration type",
+                {"request_id": request_id, "seq": seq, "type": kind},
+            )
+            continue
+        iteration_model = _norm_model(iteration.get("model"))
+        effective_model = iteration_model or request_model
+        if effective_model and effective_model not in known:
+            conn.execute(
+                "INSERT OR IGNORE INTO regime_event VALUES (?,?,?)",
+                (ts or time.time(), "model_new", effective_model),
+            )
+            known.add(effective_model)
+            stats.new_models.append(effective_model)
+        detail = iteration.get("cache_creation") or {}
+        w5m = detail.get("ephemeral_5m_input_tokens")
+        w1h = detail.get("ephemeral_1h_input_tokens")
+        if w5m is None and w1h is None:
+            w5m, w1h = 0, iteration.get("cache_creation_input_tokens", 0)
+        rows.append(
+            (
+                request_id,
+                seq,
+                kind,
+                iteration_model,
+                iteration.get("input_tokens", 0),
+                iteration.get("output_tokens", 0),
+                iteration.get("cache_read_input_tokens", 0),
+                w5m or 0,
+                w1h or 0,
+            )
+        )
+        if kind == "message":
+            for field in message_totals:
+                message_totals[field] += iteration.get(field, 0) or 0
+
+    conn.execute("DELETE FROM request_iteration WHERE request_id=?", (request_id,))
+    conn.executemany(
+        """INSERT INTO request_iteration
+           (request_id,seq,kind,model,input_tok,output_tok,cache_read_tok,
+            cache_w5m_tok,cache_w1h_tok)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        rows,
+    )
+    top_level = {
+        field: usage.get(field, 0) or 0
+        for field in message_totals
+    }
+    if message_totals != top_level:
+        _quarantine_iteration_issue(
+            conn,
+            stats,
+            rel,
+            "iteration usage mismatch",
+            {
+                "request_id": request_id,
+                "message_totals": message_totals,
+                "top_level": top_level,
+            },
+        )
 
 
 def _line_count(value) -> int:
@@ -1207,19 +1458,33 @@ def _derive_otel(conn) -> None:
     ).fetchall()
     for event in events:
         existing = conn.execute(
-            "SELECT 1 FROM request WHERE request_id=?", (event["request_id"],)
+            "SELECT source,server_tool_use FROM request WHERE request_id=?", (event["request_id"],)
         ).fetchone()
         if existing:
+            inferred_server_tools = None
+            if (
+                not existing["server_tool_use"]
+                and event["query_source"] == "web_search_tool"
+            ):
+                inferred_server_tools = json.dumps(
+                    {"web_search_requests": 1}, sort_keys=True, separators=(",", ":")
+                )
             conn.execute(
                 """UPDATE request SET
                      query_source=COALESCE(query_source,?),
                      effort=COALESCE(effort,?),
                      cost_usd_sdk=COALESCE(cost_usd_sdk,?),
-                     api_duration_ms=COALESCE(api_duration_ms,?)
+                     api_duration_ms=COALESCE(api_duration_ms,?),
+                     server_tool_use=COALESCE(server_tool_use,?),
+                     cache_w5m_tok=CASE WHEN source='otel' THEN 0 ELSE cache_w5m_tok END,
+                     cache_w1h_tok=CASE WHEN source='otel' THEN 0 ELSE cache_w1h_tok END,
+                     cache_wunknown_tok=CASE WHEN source='otel' THEN ?
+                                             ELSE cache_wunknown_tok END
                    WHERE request_id=?""",
                 (
                     event["query_source"], event["effort"], event["cost_usd_sdk"],
-                    event["duration_ms"],
+                    event["duration_ms"], inferred_server_tools,
+                    event["cache_creation_tok"] or 0,
                     event["request_id"],
                 ),
             )
@@ -1234,15 +1499,26 @@ def _derive_otel(conn) -> None:
         conn.execute(
             """INSERT OR IGNORE INTO request
                (request_id,session_id,lineage_id,prompt_id,ts,model,input_tok,output_tok,
-                cache_read_tok,cache_w5m_tok,cache_w1h_tok,speed,is_synthetic,is_interrupted,
+                cache_read_tok,cache_w5m_tok,cache_w1h_tok,cache_wunknown_tok,
+                server_tool_use,
+                speed,is_synthetic,is_interrupted,
                 on_main_path,source,parser_version,query_source,effort,cost_usd_sdk,
                 end_ts,api_duration_ms)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,0,0,1,'otel',?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, ?,0,0,1,'otel',?,?,?,?,?,?)""",
             (
                 event["request_id"], event["session_id"], event["session_id"],
                 event["prompt_id"], event["ts"], _norm_model(event["model"]),
                 event["input_tok"] or 0, event["output_tok"] or 0,
-                event["cache_read_tok"] or 0, 0, event["cache_creation_tok"] or 0,
+                event["cache_read_tok"] or 0, 0, 0, event["cache_creation_tok"] or 0,
+                (
+                    json.dumps(
+                        {"web_search_requests": 1},
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    if event["query_source"] == "web_search_tool"
+                    else None
+                ),
                 event["speed"], PARSER_VERSION, event["query_source"], event["effort"],
                 event["cost_usd_sdk"],
                 event["ts"], event["duration_ms"],

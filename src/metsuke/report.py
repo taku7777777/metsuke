@@ -45,12 +45,21 @@ def dominant_term(rows) -> tuple[str, float]:
     return dominant.term, dominant.share_pct
 
 
+def _cost_range_text(row) -> str:
+    confirmed = row["cost_usd"]
+    text = f"${confirmed:.2f}"
+    if row["cost_hi_usd"] > confirmed:
+        text += f"（TTL不明込み ${row['cost_lo_usd']:.2f}–${row['cost_hi_usd']:.2f}）"
+    return text
+
+
 @_requires_ledger
 def today(as_json: bool = False) -> int:
     conn = ledger.connect_readonly()
     day = conn.execute("SELECT date('now','localtime')").fetchone()[0]
     total = conn.execute(
-        "SELECT n_requests, cost_usd, cache_read_tok, cache_creation_tok, output_tok "
+        "SELECT n_requests,cost_usd,cost_lo_usd,cost_hi_usd,"
+        "cache_read_tok,cache_creation_tok,cache_creation_unknown_ttl_tok,output_tok "
         "FROM v_daily WHERE day=?",
         (day,),
     ).fetchone()
@@ -65,6 +74,23 @@ def today(as_json: bool = False) -> int:
         "WHERE date(v.ts,'unixepoch','localtime')=? ORDER BY v.cost_usd DESC LIMIT 5",
         (day,),
     ).fetchall()
+    reconciliation = conn.execute(
+        """SELECT * FROM v_cost_reconciliation_daily
+           WHERE day_utc=date('now') ORDER BY workspace_id"""
+    ).fetchall()
+    unaccounted = conn.execute(
+        """SELECT COALESCE(SUM(n_lost_interruptions),0) n,
+                  COALESCE(SUM(input_side_lower_usd),0) input_lower,
+                  COALESCE(SUM(output_p50_estimate_usd),0) output_p50,
+                  COALESCE(SUM(output_p90_estimate_usd),0) output_p90
+           FROM v_unaccounted WHERE day=date('now','localtime')"""
+    ).fetchone()
+    api_errors = conn.execute(
+        """SELECT COALESCE(SUM(n_api_errors),0) n,
+                  COALESCE(SUM(p50_exposure_usd),0) p50,
+                  COALESCE(SUM(p90_exposure_usd),0) p90
+           FROM v_api_error_exposure WHERE day=date('now','localtime')"""
+    ).fetchone()
     if as_json:
         print(
             json.dumps(
@@ -73,6 +99,11 @@ def today(as_json: bool = False) -> int:
                     "total": dict(total) if total else None,
                     "by_model": [dict(r) for r in by_model],
                     "top_prompts": [dict(r) for r in top],
+                    "official_reconciliation_utc": [dict(r) for r in reconciliation],
+                    "estimates_not_in_total": {
+                        "lost_interruptions": dict(unaccounted),
+                        "api_error_exposure": dict(api_errors),
+                    },
                 },
                 ensure_ascii=False,
             )
@@ -88,13 +119,32 @@ def today(as_json: bool = False) -> int:
             pace = f"  pace {cached['pace_ratio']:.2f}x / landing ${cached['landing_usd']:.2f}"
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    print(f"{day}  ${total['cost_usd']:.2f}  ({total['n_requests']} requests){pace}")
+    print(f"{day}  {_cost_range_text(total)}  ({total['n_requests']} requests){pace}")
     for r in by_model:
         print(f"  {r['model'] or '?':24s} {r['n']:5d} req  ${r['c']:.2f}")
     if top:
         print("  top prompts:")
         for r in top:
             print(f"    ${r['cost_usd']:.2f}  {r['n_requests']:3d}req  {r['t']}")
+    for row in reconciliation:
+        official = row["official_token_usd"] + row["official_web_search_usd"]
+        auto_share = (
+            100.0 * row["auto_visible_usd"] / row["total_visible_usd"]
+            if row["total_visible_usd"] else 0.0
+        )
+        print(
+            f"  official UTC {row['day_utc']}: ${official:.2f}, "
+            f"unexplained residual {row['unexplained_residual_usd']:+.2f}, "
+            f"Auto visible share {auto_share:.1f}%"
+        )
+    if unaccounted["n"] or api_errors["n"]:
+        print(
+            "  estimates (not added): "
+            f"lost interruptions {unaccounted['n']} "
+            f"${unaccounted['input_lower'] + unaccounted['output_p50']:.2f}"
+            f"..${unaccounted['input_lower'] + unaccounted['output_p90']:.2f}; "
+            f"API errors {api_errors['n']} $0.00..${api_errors['p90']:.2f}"
+        )
     return 0
 
 
@@ -392,9 +442,10 @@ def week() -> int:
     conn = ledger.connect_readonly()
     print("last 7 days")
     for r in conn.execute(
-        "SELECT day,n_requests,cost_usd FROM v_daily WHERE day>=date('now','localtime','-6 days') ORDER BY day"
+        """SELECT day,n_requests,cost_usd,cost_lo_usd,cost_hi_usd FROM v_daily
+           WHERE day>=date('now','localtime','-6 days') ORDER BY day"""
     ):
-        print(f"  {r['day']}  ${r['cost_usd']:.2f}  {r['n_requests']} req")
+        print(f"  {r['day']}  {_cost_range_text(r)}  {r['n_requests']} req")
     print("identity breaks")
     for r in conn.execute(
         "SELECT cause,COUNT(*) n FROM v_cache_identity WHERE ts>=strftime('%s','now','-6 days') GROUP BY cause ORDER BY n DESC"
