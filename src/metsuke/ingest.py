@@ -816,8 +816,16 @@ def _ingest_iterations(
         conn.execute("DELETE FROM request_iteration WHERE request_id=?", (request_id,))
         return
 
+    baseline_kind = (
+        "fallback_message"
+        if any(
+            isinstance(iteration, dict) and iteration.get("type") == "fallback_message"
+            for iteration in iterations
+        )
+        else "message"
+    )
     rows = []
-    message_totals = {
+    baseline_totals = {
         "input_tokens": 0,
         "output_tokens": 0,
         "cache_read_input_tokens": 0,
@@ -863,9 +871,9 @@ def _ingest_iterations(
                 w1h or 0,
             )
         )
-        if kind == "message":
-            for field in message_totals:
-                message_totals[field] += iteration.get(field, 0) or 0
+        if kind == baseline_kind:
+            for field in baseline_totals:
+                baseline_totals[field] += iteration.get(field, 0) or 0
 
     conn.execute("DELETE FROM request_iteration WHERE request_id=?", (request_id,))
     conn.executemany(
@@ -877,9 +885,9 @@ def _ingest_iterations(
     )
     top_level = {
         field: usage.get(field, 0) or 0
-        for field in message_totals
+        for field in baseline_totals
     }
-    if message_totals != top_level:
+    if baseline_totals != top_level:
         _quarantine_iteration_issue(
             conn,
             stats,
@@ -887,7 +895,7 @@ def _ingest_iterations(
             "iteration usage mismatch",
             {
                 "request_id": request_id,
-                "message_totals": message_totals,
+                "baseline_totals": baseline_totals,
                 "top_level": top_level,
             },
         )

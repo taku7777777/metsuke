@@ -49,12 +49,19 @@
 `kind` は `message / advisor_message / fallback_message`、`model` は日付サフィックス正規化済み
 （NULLなら親requestのモデル）である。残りはrequestと同じ5種のトークン列。
 
-- `kind='message'` の合計はtop-level usageに含まれるため、監査・整合確認用であり追加計上しない。
-- `advisor_message` / `fallback_message` はadvisorやserver-side fallbackが別モデルで行った利用量で、
-  top-level usageには含まれない。`v_request_cost` がiteration自身のモデル単価で親requestへ加算する。
-- request本体は常にtop-level usageを正とする。`message` iteration合計との不一致は
+- top-level usageに対応するiterationを**baseline**と呼ぶ。`fallback_message` があればそれが
+  baselineで（フォールバック後の呼び出しがtop-levelとして報告される）、無ければ `message` が
+  baseline。baselineの合計はtop-level usageと一致するため追加計上せず、監査・整合確認に使う。
+- baseline以外のiterationは別モデルによる別の課金対象呼び出しなので、`v_request_cost` が
+  iteration自身のモデル単価で親requestへ加算する。advisor時は `advisor_message`、
+  フォールバック時は**初回試行の `message`**（別モデル）が加算対象になる。
+- iterationのcache-write列は加算しない。top-level usageの `cache_creation` 内訳が同じ書込を
+  保持しているため、加算すると二重計上になる（実測でbaseline以外のiterationのcache-writeは
+  フォールバック時の初回試行以外すべて0）。
+- request本体は常にtop-level usageを正とする。baseline合計との不一致は
   `quarantine` と `v_health.iteration_usage_mismatches` に残り、本体トークンを置換しない。
-- 未知kindは保存・推測計上せずquarantineへ送る。非message iterationの単価未解決モデルは
+  `iterations` が空配列の場合はキー欠落と等価に扱い、検疫しない。
+- 未知kindは保存・推測計上せずquarantineへ送る。加算対象iterationの単価未解決モデルは
   `v_health.unpriced_iteration_models` がfailとなり、親requestの`cost_usd`もNULLになる。
 
 ### prompt — 1行 = 人間の1プロンプト
@@ -154,7 +161,7 @@ dedup_key UNIQUE, raw_json`
 
 | ビュー | 使いどころ・罠 |
 |---|---|
-| `v_request_cost` | request + UTCリクエスト日のSCD2による行別コスト。**synthetic除外済み**。`cost_usd` / `token_cost_usd` / `cache_write_usd` はTTL既知分だけの確定額。`unknown_ttl_lo_usd` / `unknown_ttl_hi_usd` は不明TTL書込だけの5m/1h下限・上限、`cost_lo_usd` / `cost_hi_usd` はそれを確定額へ加えた総額レンジ。非message iterationは自身のモデル単価で加算し、message iterationは二重計上しない。未知モデルは全コストNULL（v_healthで必ず検知） |
+| `v_request_cost` | request + UTCリクエスト日のSCD2による行別コスト。**synthetic除外済み**。`cost_usd` / `token_cost_usd` / `cache_write_usd` はTTL既知分だけの確定額。`unknown_ttl_lo_usd` / `unknown_ttl_hi_usd` は不明TTL書込だけの5m/1h下限・上限、`cost_lo_usd` / `cost_hi_usd` はそれを確定額へ加えた総額レンジ。baseline以外のiterationは自身のモデル単価で加算し、baseline（`fallback_message` があればそれ、無ければ `message`）は二重計上しない。iterationのcache-writeはtop-levelが保持するため加算しない。未知モデルは全コストNULL（v_healthで必ず検知） |
 | `v_prompt_cost` | プロンプト単位のロールアップ（**サブエージェント込み**・`n_agents`/`n_agent_requests`列あり・`interrupted`フラグ）。prompt_id NULL の request は含まれない → **総額照合には使わない** |
 | `v_daily` | 日次集計（ローカルタイム境界・全request）。`cost_usd`が確定額、`cost_lo_usd` / `cost_hi_usd`がTTL不明込みレンジ。`cache_creation_unknown_ttl_tok`も保持する |
 | `v_cache_identity` | 系譜内の恒等式 `cache_read(n+1) ≈ cache_read(n)+cache_creation(n)` の破れ（許容誤差 prev_input+16tok）と原因分類: interruption > compaction > model_switch > config_change > ttl_expiry(>3600s) > unknown（優先順に判定） |
