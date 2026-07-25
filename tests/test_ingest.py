@@ -829,6 +829,35 @@ def test_final_usage_iterations_are_retained_and_anomalies_quarantined(env):
     conn.close()
 
 
+def test_empty_usage_iterations_are_not_quarantined(env):
+    path = env / "project" / "empty-iterations.jsonl"
+    path.parent.mkdir()
+    usage = _usage(inp=7, out=11, cr=13, w5m=17, w1h=19)
+    usage["iterations"] = []
+    path.write_text(json.dumps(_rec(44, requestId="req_EMPTY_ITER", message={
+        "id": "msg_EMPTY_ITER",
+        "model": "claude-fable-5",
+        "usage": usage,
+        "stop_reason": "end_turn",
+        "content": [],
+    })) + "\n")
+
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+    request = conn.execute(
+        """SELECT input_tok,output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok
+           FROM request WHERE request_id='req_EMPTY_ITER'"""
+    ).fetchone()
+    assert tuple(request) == (7, 11, 13, 17, 19)
+    assert conn.execute(
+        """SELECT COUNT(*) FROM request_iteration
+           WHERE request_id='req_EMPTY_ITER'"""
+    ).fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0] == 0
+    conn.close()
+
+
 def test_unparsable_line_quarantined_not_dropped(env):
     sess = env / "-Users-t-proj" / "sess-2.jsonl"
     sess.parent.mkdir(parents=True)
