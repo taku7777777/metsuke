@@ -214,6 +214,22 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
     json.dumps(to_jsonable(model), ensure_ascii=False)
 
 
+def test_dashboard_totals_show_unknown_ttl_range(model_env):
+    _, conn, _ = model_env
+    conn.execute(
+        "UPDATE request SET cache_wunknown_tok=400 WHERE request_id='r1'"
+    )
+    overview_model = overview.query(conn, FIXTURE_WINDOW)
+    cost = next(item for item in overview_model.kpis if item.name == "API換算コスト")
+    assert "TTL不明込み" in cost.display
+    assert "–" in cost.display
+    period_total = json.dumps(
+        to_jsonable(period.query(conn, FIXTURE_WINDOW).total),
+        ensure_ascii=False,
+    )
+    assert "TTL不明込み" in period_total
+
+
 def test_overview_daily_context_is_31_days_centered_on_a_single_day_selection(model_env):
     """Test 1: a single-day selection far from any data/today edge yields a 31-day
     context window with the selected day in the exact centre and marked once."""

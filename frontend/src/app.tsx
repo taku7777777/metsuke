@@ -1,13 +1,20 @@
-// Root of the client app. Owns: the async overview state, the theme choice, and URL-driven
-// navigation. The URL query is the source of truth — the app fetches it verbatim, renders
-// the resolved `request` the API returns, and canonicalizes the URL in place (replaceState)
-// so bare/preset queries settle to explicit windows without polluting history. Preset/date
-// edits pushState + refetch; popstate refetches. All of this is behaviour SSR cannot do
-// without a full round-trip per interaction.
-import { useCallback, useEffect, useState } from "preact/hooks";
-import type { OverviewResponse, RequestMeta, ViewResponse } from "./types";
-import { ApiError, fetchOverview, fetchView } from "./api";
-import { currentSearch, dayQuery, viewFromSearch, viewQuery } from "./url";
+// Root of the client app. Owns: last-good content + revalidation state, the theme choice, and
+// URL-driven navigation. The URL query is the source of truth — the app fetches it verbatim,
+// renders the resolved `request` the API returns, and canonicalizes the URL in place
+// (replaceState) so bare/preset queries settle to explicit windows without polluting history.
+// Same-view refetches retain content; a monotonic token prevents late responses from winning.
+// Preset/date edits pushState + refetch; popstate refetches. All of this is behaviour SSR
+// cannot do without a full round-trip per interaction.
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import type {
+  OverviewResponse,
+  PromptResponse,
+  RequestMeta,
+  SessionResponse,
+  ViewResponse,
+} from "./types";
+import { ApiError, fetchDetail, fetchOverview, fetchView } from "./api";
+import { currentSearch, dayQuery, routeFromSearch, viewQuery } from "./url";
 import { staleAge } from "./format";
 import { Rail, type ThemeChoice } from "./components/Rail";
 import { ViewTabs } from "./components/ViewTabs";
@@ -16,6 +23,8 @@ import { Hero } from "./components/Hero";
 import { DailyChart } from "./components/DailyChart";
 import { Composition } from "./components/Composition";
 import { PromptsTable, SessionsTable } from "./components/Outliers";
+import { DashboardSkeleton } from "./components/Skeleton";
+import { PromptDetail, SessionDetail } from "./components/Detail";
 
 const THEME_KEY = "metsuke.v2.theme";
 
@@ -40,30 +49,45 @@ function applyTheme(choice: ThemeChoice): void {
   }
 }
 
-type Status =
-  | { kind: "loading" }
+type ContentState =
   | { kind: "overview"; data: OverviewResponse }
   | { kind: "nodeview"; data: ViewResponse }
-  | { kind: "error"; error: ApiError };
+  | { kind: "prompt"; data: PromptResponse }
+  | { kind: "session"; data: SessionResponse }
+  | null;
 
 // Metadata the rail needs, kept independent of the content status so it survives view switches.
 type RailMeta = { request: RequestMeta; timezone: string };
 
 export function App() {
-  const [status, setStatus] = useState<Status>({ kind: "loading" });
+  const [content, setContent] = useState<ContentState>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
   const [rail, setRail] = useState<RailMeta | null>(null);
-  const [view, setView] = useState<string>(() => viewFromSearch(currentSearch()));
+  const [screen, setScreen] = useState<string>(() => routeFromSearch(currentSearch()).name);
+  const loadToken = useRef(0);
 
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
 
   const load = useCallback((search: string) => {
-    const target = viewFromSearch(search);
-    setView(target);
-    const onError = (error: unknown): void =>
-      setStatus({ kind: "error", error: error instanceof ApiError ? error : new ApiError("error", 0) });
+    const route = routeFromSearch(search);
+    const target = route.name;
+    const token = ++loadToken.current;
+    setScreen(target);
+    setPending(true);
+    setError(null);
+    setContent((current) => (current && current.data.request.view !== target ? null : current));
+
+    const onError = (reason: unknown): void => {
+      if (token !== loadToken.current) {
+        return;
+      }
+      setError(reason instanceof ApiError ? reason : new ApiError("error", 0));
+      setPending(false);
+    };
     const settle = (meta: RailMeta): void => {
       setRail(meta);
       if (currentSearch() !== meta.request.canonical_query) {
@@ -71,19 +95,41 @@ export function App() {
       }
     };
 
-    setStatus((prev) => (prev.kind === "loading" ? prev : { kind: "loading" }));
-    if (target === "overview") {
+    if (route.kind === "detail") {
+      fetchDetail(route.name, search)
+        .then((data) => {
+          if (token !== loadToken.current) {
+            return;
+          }
+          settle({ request: data.request, timezone: data.model.timezone });
+          setContent(
+            route.name === "prompt"
+              ? { kind: "prompt", data: data as PromptResponse }
+              : { kind: "session", data: data as SessionResponse },
+          );
+          setPending(false);
+        })
+        .catch(onError);
+    } else if (target === "overview") {
       fetchOverview(search)
         .then((data) => {
+          if (token !== loadToken.current) {
+            return;
+          }
           settle({ request: data.request, timezone: data.model.timezone });
-          setStatus({ kind: "overview", data });
+          setContent({ kind: "overview", data });
+          setPending(false);
         })
         .catch(onError);
     } else {
       fetchView(target, search)
         .then((data) => {
+          if (token !== loadToken.current) {
+            return;
+          }
           settle({ request: data.request, timezone: data.model.timezone });
-          setStatus({ kind: "nodeview", data });
+          setContent({ kind: "nodeview", data });
+          setPending(false);
         })
         .catch(onError);
     }
@@ -120,15 +166,15 @@ export function App() {
     }
   }, []);
 
-  if (status.kind === "error") {
-    return <ErrorScreen error={status.error} onRetry={() => load(currentSearch())} />;
+  if (error) {
+    return <ErrorScreen error={error} onRetry={() => load(currentSearch())} />;
   }
 
   return (
     <div class="layout">
       {rail ? (
         <Rail
-          view={view}
+          view={screen}
           request={rail.request}
           timezone={rail.timezone}
           theme={theme}
@@ -138,38 +184,61 @@ export function App() {
       ) : (
         <aside class="rail rail-skeleton" aria-hidden="true" />
       )}
-      <main class={status.kind === "loading" ? "cockpit is-loading" : "cockpit"}>
-        <ViewTabs current={view} onSelect={selectView} />
-        <Content key={view} status={status} onSelectDay={(day) =>
-          status.kind === "overview" ? navigate(dayQuery("overview", status.data.request, day)) : undefined
-        } />
+      <main class={pending && content ? "cockpit is-pending" : "cockpit"} aria-busy={pending}>
+        <ViewTabs current={screen} onSelect={selectView} />
+        <Content
+          key={screen}
+          view={screen}
+          content={content}
+          onNavigate={navigate}
+          onBack={() => history.back()}
+          onSelectDay={(day) =>
+            content?.kind === "overview"
+              ? navigate(dayQuery("overview", content.data.request, day))
+              : undefined
+          }
+        />
       </main>
     </div>
   );
 }
 
 function Content({
-  status,
+  view,
+  content,
+  onNavigate,
+  onBack,
   onSelectDay,
 }: {
-  status: Status;
+  view: string;
+  content: ContentState;
+  onNavigate: (query: string) => void;
+  onBack: () => void;
   onSelectDay: (day: string) => void;
 }) {
-  if (status.kind === "overview") {
-    return <Cockpit data={status.data} onSelectDay={onSelectDay} />;
+  if (content?.kind === "overview") {
+    return <Cockpit data={content.data} onSelectDay={onSelectDay} onNavigate={onNavigate} />;
   }
-  if (status.kind === "nodeview") {
-    return <NodeScreen model={status.data.model} />;
+  if (content?.kind === "nodeview") {
+    return <NodeScreen model={content.data.model} />;
   }
-  return <p class="loading-note">読み込み中…</p>;
+  if (content?.kind === "prompt") {
+    return <PromptDetail data={content.data} onNavigate={onNavigate} onBack={onBack} />;
+  }
+  if (content?.kind === "session") {
+    return <SessionDetail data={content.data} onNavigate={onNavigate} onBack={onBack} />;
+  }
+  return <DashboardSkeleton view={view} />;
 }
 
 function Cockpit({
   data,
   onSelectDay,
+  onNavigate,
 }: {
   data: OverviewResponse;
   onSelectDay: (day: string) => void;
+  onNavigate: (query: string) => void;
 }) {
   const { model, freshness } = data;
   return (
@@ -190,7 +259,7 @@ function Cockpit({
 
       <Hero kpis={model.kpis} daily={model.daily_costs} />
 
-      <section class="panel panel-wide">
+      <section class="panel panel-wide panel-daily">
         <div class="panel-head">
           <h2 class="panel-title">日次コスト</h2>
           <p class="panel-note">選択範囲を帯・境界線・強調バーで表示。日をクリックでその日に絞り込み。</p>
@@ -212,13 +281,13 @@ function Cockpit({
           <div class="panel-head">
             <h2 class="panel-title">高額prompt</h2>
           </div>
-          <PromptsTable rows={model.top_prompts} />
+          <PromptsTable rows={model.top_prompts} request={data.request} onNavigate={onNavigate} />
         </section>
         <section class="panel">
           <div class="panel-head">
             <h2 class="panel-title">高額session</h2>
           </div>
-          <SessionsTable rows={model.top_sessions} />
+          <SessionsTable rows={model.top_sessions} request={data.request} onNavigate={onNavigate} />
         </section>
       </div>
 

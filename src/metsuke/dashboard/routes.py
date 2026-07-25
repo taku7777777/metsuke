@@ -11,23 +11,29 @@ import os
 import re
 import time
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
-from ..viewmodel import cache, dist, overview, period, prompt, session, trend
 from ..viewmodel.common import Page, Window
 from . import pages
-from .db import DashboardDatabaseError, LedgerBusyError, LedgerNotFoundError, connect_dashboard
+from .db import (
+    DashboardDatabaseError,
+    Freshness,
+    LedgerBusyError,
+    LedgerNotFoundError,
+    connect_dashboard,
+)
 
 ALLOWED_VIEWS = frozenset({"overview", "period", "trend", "cache", "dist"})
 ALLOWED_SORTS = frozenset({"cost"})
 ALLOWED_ORDERS = frozenset({"asc", "desc"})
 ALLOWED_KEYS = frozenset({"view", "from", "to", "project", "range", "limit", "page", "sort", "order"})
+DETAIL_VIEWS = frozenset({"prompt", "session"})
+DETAIL_ALLOWED_KEYS = ALLOWED_KEYS | {"id"}
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}\Z")
 BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 STALE_AFTER_SECONDS = 15 * 60
-MAX_HTML_RESPONSE_BYTES = 1_000_000
 
 
 @dataclass(frozen=True)
@@ -90,14 +96,14 @@ def _database_error_response(
     )
 
 
-def _ledger_state(conn, now: float) -> tuple[bool, pages.Freshness]:
+def _ledger_state(conn, now: float) -> tuple[bool, Freshness]:
     row = conn.execute(
         """SELECT EXISTS(SELECT 1 FROM request WHERE is_synthetic=0) has_data,
                   (SELECT MAX(ts) FROM ingest_log) last_ingest"""
     ).fetchone()
     last_ingest = row["last_ingest"]
     age = max(0.0, now - last_ingest) if last_ingest is not None else None
-    freshness = pages.Freshness(
+    freshness = Freshness(
         last_ingest=last_ingest,
         age_seconds=age,
         stale=age is None or age >= STALE_AFTER_SECONDS,
@@ -112,18 +118,6 @@ def _initial_sync_response() -> DashboardResponse:
         {},
         "text/html; charset=utf-8",
     )
-
-
-def _bounded_html(body: str, *, view: str | None = None) -> DashboardResponse:
-    encoded = body.encode()
-    if len(encoded) >= MAX_HTML_RESPONSE_BYTES:
-        return DashboardResponse(
-            503,
-            pages.state_page("response_too_large").encode(),
-            {},
-            "text/html; charset=utf-8",
-        )
-    return DashboardResponse(200, encoded, {}, "text/html; charset=utf-8", view)
 
 
 def _preset_window(name: str, today: dt.date) -> tuple[dt.date, dt.date]:
@@ -197,6 +191,15 @@ def canonical_query(request: DashboardRequest) -> str:
     return urlencode(values)
 
 
+def detail_canonical_query(request: DashboardRequest, identifier: str) -> str:
+    """Return the canonical client detail query while retaining the resolved filters."""
+
+    canonical = canonical_query(request)
+    view, separator, filters = canonical.partition("&")
+    identifier_pair = urlencode({"id": identifier})
+    return f"{view}&{identifier_pair}{separator}{filters}"
+
+
 def resolve_query(raw_query: str, today: dt.date) -> tuple[DashboardRequest, str | None]:
     values = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True)
     if set(values) - ALLOWED_KEYS:
@@ -245,46 +248,44 @@ def resolve_query(raw_query: str, today: dt.date) -> tuple[DashboardRequest, str
     return request, canonical if range_name is not None else None
 
 
-def dashboard_response(
+def resolve_detail_query(
     raw_query: str,
-    database_path: Path,
     today: dt.date,
-    *,
-    now: float | None = None,
-    diagnostic_path: Path | None = None,
-    base_path: str = "/v1/dashboard",
-) -> DashboardResponse:
+    expected_kind: str,
+) -> tuple[DashboardRequest, str]:
+    """Resolve a v2 detail query through the existing URL and identifier contracts.
+
+    Detail is deliberately not added to ``ALLOWED_VIEWS``: prompt/session are not members of
+    the five comparable dashboard tabs. The filter portion is resolved by ``resolve_query``;
+    the identifier is validated by adapting it to the existing v1 detail target and passing
+    it through ``detail_target_is_valid`` / ``_detail_target``.
+    """
+
+    if expected_kind not in DETAIL_VIEWS:
+        raise InvalidDashboardRequest("invalid detail kind")
     try:
-        request, redirect_query = resolve_query(raw_query, today)
-    except (InvalidDashboardRequest, ValueError):
-        return DashboardResponse(400, b"bad request", {})
-    if redirect_query is not None:
-        return DashboardResponse(303, b"", {"Location": f"{base_path}?{redirect_query}"})
-    try:
-        with closing(connect_dashboard(database_path)) as conn:
-            has_data, freshness = _ledger_state(conn, time.time() if now is None else now)
-            if not has_data:
-                return _initial_sync_response()
-            queries = {
-                "overview": lambda: overview.query(
-                    conn, request.window, request.page, today=today
-                ),
-                "period": lambda: period.query(conn, request.window, request.page),
-                "trend": lambda: trend.query(conn, request.window),
-                "cache": lambda: cache.query(conn, request.window),
-                "dist": lambda: dist.query(conn, request.window),
-            }
-            model = queries[request.view]()
-    except DashboardDatabaseError as error:
-        return _database_error_response(
-            error,
-            diagnostic_path=diagnostic_path,
-            retry_path="/dashboard",
-        )
-    return _bounded_html(
-        pages.dashboard_page(request, model, today, freshness, base_path),
-        view=request.view,
-    )
+        values = parse_qs(raw_query, keep_blank_values=True, strict_parsing=True)
+    except ValueError as exc:
+        raise InvalidDashboardRequest("invalid query") from exc
+    if set(values) - DETAIL_ALLOWED_KEYS:
+        raise InvalidDashboardRequest("unknown parameter")
+    if _one(values, "view") != expected_kind:
+        raise InvalidDashboardRequest("invalid view")
+    supplied_identifier = _one(values, "id")
+    if supplied_identifier is None:
+        raise InvalidDashboardRequest("missing id")
+
+    raw_target = f"/{expected_kind}s/{quote(supplied_identifier, safe='')}"
+    if not detail_target_is_valid(raw_target):
+        raise InvalidDashboardRequest("invalid id")
+    target = _detail_target(raw_target)
+    if target is None or target[0] != expected_kind:
+        raise InvalidDashboardRequest("invalid id")
+
+    filter_values = {key: value for key, value in values.items() if key != "id"}
+    filter_values["view"] = ["overview"]
+    request, _redirect_query = resolve_query(urlencode(filter_values, doseq=True), today)
+    return replace(request, view=expected_kind), target[1]
 
 
 def _detail_target(raw_target: str) -> tuple[str, str] | None:
@@ -330,13 +331,12 @@ def _resolve_identifier(conn, kind: str, identifier: str) -> str | None:
     return rows[0]["identifier"] if len(rows) == 1 else None
 
 
-def detail_response(
+def detail_redirect_response(
     raw_target: str,
     database_path: Path,
     *,
     now: float | None = None,
     diagnostic_path: Path | None = None,
-    csrf_token: str | None = None,
 ) -> DashboardResponse:
     target = _detail_target(raw_target)
     if target is None:
@@ -350,7 +350,7 @@ def detail_response(
     retry_path = f"/{kind}s/{quote(supplied_identifier, safe='')}"
     try:
         with closing(connect_dashboard(database_path)) as conn:
-            has_data, freshness = _ledger_state(conn, time.time() if now is None else now)
+            has_data, _freshness = _ledger_state(conn, time.time() if now is None else now)
             if not has_data:
                 return _initial_sync_response()
             identifier = _resolve_identifier(conn, kind, supplied_identifier)
@@ -361,29 +361,11 @@ def detail_response(
                     {},
                     "text/html; charset=utf-8",
                 )
-            if identifier != supplied_identifier:
-                return DashboardResponse(
-                    303,
-                    b"",
-                    {"Location": f"/{kind}s/{quote(identifier, safe='')}"},
-                )
-            model = prompt.query(conn, identifier) if kind == "prompt" else session.query(conn, identifier)
     except DashboardDatabaseError as error:
         return _database_error_response(
             error,
             diagnostic_path=diagnostic_path,
             retry_path=retry_path,
         )
-    if model is None:
-        return DashboardResponse(
-            404,
-            pages.state_page("not_found").encode(),
-            {},
-            "text/html; charset=utf-8",
-        )
-    body = (
-        pages.prompt_page(model, freshness, csrf_token)
-        if kind == "prompt"
-        else pages.session_page(model, freshness, csrf_token)
-    )
-    return _bounded_html(body)
+    query = urlencode((("view", kind), ("id", identifier)))
+    return DashboardResponse(303, b"", {"Location": f"/dashboard?{query}"})

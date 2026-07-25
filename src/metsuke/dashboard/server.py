@@ -28,7 +28,7 @@ from urllib.parse import parse_qs
 
 from .. import config
 from ..dashboard2 import web as dashboard2_web
-from ..viewmodel import cache, dist, overview, period, trend
+from ..viewmodel import cache, dist, overview, period, prompt, session, trend
 from . import pages
 from .auth import (
     AuthClaims,
@@ -44,15 +44,16 @@ from .routes import (
     DashboardResponse,
     InvalidDashboardRequest,
     _ledger_state,
+    _resolve_identifier,
     _write_diagnostic,
-    dashboard_response,
-    detail_response,
+    detail_redirect_response,
     detail_target_is_valid,
+    resolve_detail_query,
     resolve_query,
 )
 from .trace_cache import TraceCache
 from .trace_jobs import TraceJobError, TraceJobManager, TraceSessionNotFoundError
-from .usage import record_trace_opened, record_view_opened
+from .usage import record_trace_opened
 
 # socket/http.server are deliberately the only network-capable imports in the
 # dashboard package: they bind and probe the IPv4 loopback service itself. They
@@ -156,25 +157,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if request_path == "/healthz":
             self._respond(200, b"ok")
             return
-        if request_path == "/dashboard.css":
-            self._respond(
-                200,
-                pages.stylesheet().encode(),
-                content_type="text/css; charset=utf-8",
-            )
-            return
-        if request_path == "/dashboard.js":
-            # Served without auth, exactly like /dashboard.css: it carries no ledger
-            # data, only progressive-enhancement behaviour attached after DOM ready.
-            self._respond(
-                200,
-                pages.dashboard_js().encode(),
-                content_type="text/javascript; charset=utf-8",
-            )
-            return
         if request_path in ("/v2/app.js", "/v2/app.css"):
-            # The committed client bundle + stylesheet. Served without auth, exactly like
-            # /dashboard.css: they carry no ledger data, only the app's code and styling.
+            # The committed client bundle + stylesheet carry no ledger data.
             name = request_path.rsplit("/", 1)[1]
             body = dashboard2_web.asset_bytes(name)
             if body is None:
@@ -189,7 +173,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         if request_path in ("/dashboard", "/v2/dashboard"):
             # `/dashboard` is the default surface (v2); `/v2/dashboard` is the retained
             # alias so existing bookmarks keep working. Both serve the identical shell.
-            # Authenticated (unauth -> identical 401 as /v1/dashboard), but the shell is
+            # Authenticated, but the shell is
             # data-free and query-independent: the client reads location.search and fetches
             # /v2/api/overview itself. Canonicalization of a bare/preset query happens in the
             # client (replaceState to the API's canonical form), not via a server redirect.
@@ -232,42 +216,23 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 response.content_type,
             )
             return
-        if request_path == "/bootstrap":
-            self._bootstrap()
-            return
-        if request_path == "/v1/dashboard":
+        if request_path in ("/v2/api/prompt", "/v2/api/session"):
             claims = self._authenticated_claims()
             if claims is None:
                 self._unauthorized()
                 return
-            query = self.path.partition("?")[2]
-            started = time.perf_counter()
-            response = dashboard_response(
-                query,
-                self._dashboard_server.database_path,
-                self._dashboard_server.today(),
-                now=self._dashboard_server.clock(),
-                diagnostic_path=self._dashboard_server.diagnostic_path,
-                base_path="/v1/dashboard",
+            response = self._v2_api_detail(
+                self.path.partition("?")[2], request_path.rsplit("/", 1)[1]
             )
-            elapsed_ms = (time.perf_counter() - started) * 1000
-            if response.status == 200 and response.view is not None:
-                try:
-                    record_view_opened(
-                        self._dashboard_server.usage_spool_path,
-                        view=response.view,
-                        duration_ms=elapsed_ms,
-                        launch_method=self._dashboard_server.launch_method,
-                    )
-                except (OSError, ValueError):
-                    # Measurement is fail-open and must never break a rendered page.
-                    pass
             self._respond(
                 response.status,
                 response.body,
                 {**response.headers, "X-CSRF-Token": claims.csrf_token},
                 response.content_type,
             )
+            return
+        if request_path == "/bootstrap":
+            self._bootstrap()
             return
         job_match = JOB_PATH.fullmatch(request_path)
         if job_match is not None:
@@ -311,12 +276,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if claims is None:
                 self._unauthorized()
                 return
-            response = detail_response(
+            response = detail_redirect_response(
                 self.path,
                 self._dashboard_server.database_path,
                 now=self._dashboard_server.clock(),
                 diagnostic_path=self._dashboard_server.diagnostic_path,
-                csrf_token=claims.csrf_token,
             )
             self._respond(
                 response.status,
@@ -402,6 +366,42 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             )
         body = dashboard2_web.view_json(request, model, freshness)
         return DashboardResponse(200, body, {}, content_type, view=view)
+
+    def _v2_api_detail(self, raw_query: str, kind: str) -> DashboardResponse:
+        """Return prompt/session detail from the same resolver and view models as v1."""
+
+        content_type = "application/json; charset=utf-8"
+        try:
+            request, supplied_identifier = resolve_detail_query(
+                raw_query,
+                self._dashboard_server.today(),
+                kind,
+            )
+        except (InvalidDashboardRequest, ValueError):
+            return DashboardResponse(400, b'{"error":"bad_request"}', {}, content_type)
+        try:
+            with closing(connect_dashboard(self._dashboard_server.database_path)) as conn:
+                has_data, freshness = _ledger_state(conn, self._dashboard_server.clock())
+                if not has_data:
+                    return DashboardResponse(503, b'{"error":"initial_sync"}', {}, content_type)
+                identifier = _resolve_identifier(conn, kind, supplied_identifier)
+                if identifier is None:
+                    return DashboardResponse(404, b'{"error":"not_found"}', {}, content_type)
+                model = (
+                    prompt.query(conn, identifier)
+                    if kind == "prompt"
+                    else session.query(conn, identifier)
+                )
+        except DashboardDatabaseError as error:
+            _write_diagnostic(self._dashboard_server.diagnostic_path, error)
+            kind = "initial_sync" if isinstance(error, LedgerNotFoundError) else "unavailable"
+            return DashboardResponse(
+                503, f'{{"error":"{kind}"}}'.encode("ascii"), {}, content_type
+            )
+        if model is None:
+            return DashboardResponse(404, b'{"error":"not_found"}', {}, content_type)
+        body = dashboard2_web.detail_json(request, identifier, model, freshness)
+        return DashboardResponse(200, body, {}, content_type, view=request.view)
 
     def do_POST(self) -> None:
         if not self._request_origin_is_allowed():

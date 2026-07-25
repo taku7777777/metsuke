@@ -80,6 +80,8 @@ class Money:
 @dataclass(frozen=True)
 class WindowTotals:
     cost_usd: float
+    cost_lo_usd: float
+    cost_hi_usd: float
     request_count: int
     session_count: int
     project_count: int
@@ -98,6 +100,7 @@ SCOPED_REQUEST_COLUMNS = (
     "cache_read_tok",
     "cache_w5m_tok",
     "cache_w1h_tok",
+    "cache_wunknown_tok",
     "in_usd",
     "out_usd",
     "cache_read_x",
@@ -106,6 +109,8 @@ SCOPED_REQUEST_COLUMNS = (
     "price_factor",
     "server_tool_usd",
     "cost_usd",
+    "cost_lo_usd",
+    "cost_hi_usd",
     "cache_write_usd",
 )
 
@@ -140,6 +145,8 @@ def scoped_requests_cte(
 def window_totals_sql(alias: str = "r") -> str:
     """Canonical total/count columns for a request relation with ``scoped_project``."""
     return f"""COALESCE(SUM({alias}.cost_usd),0) AS cost_usd,
+        COALESCE(SUM({alias}.cost_lo_usd),0) AS cost_lo_usd,
+        COALESCE(SUM({alias}.cost_hi_usd),0) AS cost_hi_usd,
         COUNT(*) AS request_count,
         COUNT(DISTINCT {alias}.session_id) AS session_count,
         COUNT(DISTINCT {alias}.scoped_project) AS project_count,
@@ -149,6 +156,8 @@ def window_totals_sql(alias: str = "r") -> str:
 def window_totals_from_row(row) -> WindowTotals:
     return WindowTotals(
         row["cost_usd"],
+        row["cost_lo_usd"],
+        row["cost_hi_usd"],
         row["request_count"],
         row["session_count"],
         row["project_count"],
@@ -175,7 +184,7 @@ def query_window_totals(conn, window: Window) -> WindowTotals:
     """Return the canonical total/count aggregation for one local-date window."""
     cte, params = scoped_requests_cte(
         window,
-        columns=("session_id", "cost_usd"),
+        columns=("session_id", "cost_usd", "cost_lo_usd", "cost_hi_usd"),
     )
     row = conn.execute(
         f"WITH {cte} SELECT {window_totals_sql()} FROM scoped r",

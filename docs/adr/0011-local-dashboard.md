@@ -1,6 +1,11 @@
 # ADR 0011: 人間向けの主入口を動的ローカルWeb UIへ移す
 
-日付: 2026-07-21 / 状態: 採択（ユーザー合意済み・実装前）
+日付: 2026-07-21 / 更新: 2026-07-25 / 状態: 採択・実装済み（S3は[ADR 0012](0012-dashboard-client-rendered.md)が撤回）
+
+> 2026-07-25: 本ADRは実装済み。人間向けの主入口を動的ローカルWeb UIへ移す決定、loopback限定、
+> DBはread-only、状態変更UIを持たないことは引き続き有効。一方、S3「人間UIはSSR-MPAを基本とし、
+> JavaScriptは漸進強化に限定する」「SPAとJS無効fallbackの二重実装をしない」は
+> [ADR 0012](0012-dashboard-client-rendered.md)が撤回した（本文は当時の決定として残し、該当箇所に注記する）。
 
 ## 文脈
 
@@ -30,6 +35,7 @@ ADR 0003 は、行動変容から遠い監視画面と単一保守者に重い�
 dashboardはHTML/CSS/JavaScriptで表示するが、全データを埋め込んだ自己完結ファイルではなく、
 loopbackだけで待ち受ける小さなPythonプロセスがSQLiteをquery-onlyで問い合わせ、必要な範囲だけを返す。
 人間UIはserver-side renderingのMPAを基本とし、JavaScriptはtrace生成進捗等の漸進強化に限定する。
+**（→ [ADR 0012](0012-dashboard-client-rendered.md) で撤回）**
 
 ```text
 Metsuke.app / statusline link
@@ -74,6 +80,7 @@ URLは表示状態を再現できる契約とする。
 
 - filterはGET form、tab/detailは実在する`a`リンクとし、URL・戻る・進む・reloadはブラウザの
   ネイティブ動作へ委ねる。SPAとJS無効fallbackの二重実装をしない。
+  **（→ [ADR 0012](0012-dashboard-client-rendered.md) で撤回）**
 - 表の行は実在する`a`要素とし、通常クリック、別タブ、キーボード操作を維持する。
 - prompt詳細はledgerだけで即時表示し、重いtrace生成とは分離する。
 - traceが未生成または古い場合、UIは生成中を表示し、完了後に対象アンカー付きで遷移する。

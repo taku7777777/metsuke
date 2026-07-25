@@ -608,7 +608,7 @@ def test_stage6_migration_column_order_matches_new_database(tmp_path, monkeypatc
     schema = resources.files("metsuke").joinpath("schema.sql").read_text()
     old.executescript(schema)
     for table, columns in (
-        ("request", ("end_ts", "api_duration_ms")),
+        ("request", ("end_ts", "api_duration_ms", "cache_wunknown_tok")),
         ("tool_call", ("result_ts", "workflow_run_id")),
         ("agent", ("workflow_run_id",)),
     ):

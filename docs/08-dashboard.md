@@ -1,6 +1,13 @@
 # 08 — ローカルdashboard設計
 
-状態: 実装済み・運用検証中 / 決定の正: [ADR 0011](adr/0011-local-dashboard.md)
+状態: 実装済み・運用検証中 / 決定の正: [ADR 0011](adr/0011-local-dashboard.md)・
+[ADR 0012](adr/0012-dashboard-client-rendered.md)
+
+> 2026-07-25: 本書は[ADR 0011](adr/0011-local-dashboard.md)（SSR-MPA、08 §17のS3）時点の設計記録
+> である。[ADR 0012](adr/0012-dashboard-client-rendered.md)により、dashboardの主入口はクライアント
+> 描画（v2）へ移り、SSR-MPAは段階的に廃止する。本書のうちSSR-MPAを前提とする記述（§4.2、§5、§7、
+> §9、§15、§16 ほか）は当時の決定として残し、変更点は該当箇所に注記する。現状の実装境界（v1/v2の
+> 分担・共有基盤・残る重複範囲）はADR 0012「現状」節を正とする。
 
 ## 1. 目的
 
@@ -98,8 +105,10 @@ prompt行の単一クリックで直ちに重いtraceを生成しない。まず
 ### 4.2 遷移規則
 
 - v1はSSRのMPAとし、filterはGET form、tab/detailは実在する`a href`で遷移する。
+  （→ [ADR 0012](adr/0012-dashboard-client-rendered.md)でindex画面はv2へ移行。詳細は同ADR「現状」節）
 - URL、戻る・進む、reload、別タブ、スクロール復元はブラウザのネイティブ機能へ委ねる。
 - JavaScript無効時も、一覧・filter・detail・trace job状態ページまでを必須機能として動かす。
+  （→ [ADR 0012](adr/0012-dashboard-client-rendered.md)でv2はJavaScript前提となり、この要件は撤回）
 - prompt/session detail URLへ期間を結合しない。元のfilter復元はブラウザ履歴が担う。
 - 未存在ID、不正prefix、削除済みデータは404画面で説明し、dashboardへ戻るリンクを出す。
 
@@ -154,6 +163,12 @@ src/metsuke/viewgen/ # viewmodelを自己完結HTMLへ描画するfallback/expor
 集約・テスト強制されている。残る結合は**SQL/集計とrender primitive呼出し**であるため、これを
 JSON化可能な`viewmodel`と既存rendererへ分離する。`render.py`を作り直したり、dashboard用に
 同じSQLを新規実装したりしてはならない。
+
+> 2026-07-25: 上記は[ADR 0012](adr/0012-dashboard-client-rendered.md)以前の実装境界案。v2の
+> Python側の面は`src/metsuke/dashboard2/web.py`（データを持たないHTML shellと
+> `viewmodel`のJSONシリアライズのみ。HTTPサーバ実装は持たず`dashboard/routes`をimportして使う）で、
+> クライアント側source（TypeScript/Preact）はリポジトリルートの`frontend/`にあり、ビルド成果物を
+> `src/metsuke/dashboard2/assets/`へ事前コミットする。
 
 ## 6. query model契約
 
@@ -266,7 +281,11 @@ allowlistでは同じ試行が拒否され`query_only`は1のまま保たれた�
 `mode=ro`が開けない環境が将来見つかった場合は、`mode=rw`へ暗黙にfallbackせず、
 明示エラーとdoctor導線を出す。
 
-## 7. HTTP契約（v1・SSR-MPA）
+## 7. HTTP契約（現在）
+
+> 2026-07-25: [ADR 0012](adr/0012-dashboard-client-rendered.md) Phase 2完了により、
+> SSR index・SSR prompt/session詳細は削除した。`state_page`と`trace_job_page`はSPAに到達できない
+> HTTP状態および自己完結traceの待合室であり、意図的にサーバHTMLとして残す。
 
 ### 7.1 HTMLページ
 
@@ -274,25 +293,24 @@ allowlistでは同じ試行が拒否され`query_only`は1のまま保たれた�
 |---|---|---|
 | GET | `/healthz` | 無認証。bodyは`ok`だけでversion・PII・DB状態を返さない |
 | GET | `/bootstrap?nonce=...` | 60秒・一回性nonceをcookieへ交換し、queryを除いた`/dashboard`へ303 redirect |
-| GET | `/dashboard` | view/window/project/sort/pageを受けてSSRする主画面 |
-| GET | `/prompts/<id>` | explain相当の数値内訳をSSRする |
-| GET | `/sessions/<id>` | session要約とprompt一覧をSSRする |
+| GET | `/dashboard`, `/v2/dashboard` | 認証後、データを含まないv2 client shellを返す |
+| GET | `/v2/api/{overview,period,trend,cache,dist}` | 共有viewmodelをJSON envelopeで返す |
+| GET | `/v2/api/{prompt,session}?view=...&id=...` | 既存識別子解決後、共有詳細viewmodelをJSON envelopeで返す |
+| GET | `/prompts/<id>`, `/sessions/<id>` | 検証・prefix解決後、v2詳細URLへ303 redirectする互換入口 |
 | GET | `/trace-jobs/<job_id>` | JSなしでも使えるjob状態ページ。完了時はtraceへ遷移 |
 | GET | `/traces/<session_id>.html` | 認証後に自己完結traceを配信 |
 
-人間UIの通常経路にoverview/view用JSON APIは設けない。CLI/`--json`はHTTPを経由せず、同じ
-`viewmodel`を直接使う。これによりSSRとSPA用rendererの二重実装、frontend/API version skewを避ける。
+CLI/`--json`は引き続きHTTPを経由せず同じ`viewmodel`を直接使う。dashboardのledger値のrendererは
+v2クライアントだけであり、SSRとの二重実装はない。
 
 ### 7.2 導出物生成と漸進強化
 
 | Method | Path | 内容 |
 |---|---|---|
 | POST | `/trace-jobs` | allowlist検証済みIDでtraceを生成し、303でjob状態ページへ遷移 |
-| GET | `/trace-jobs/<job_id>?format=json` | 進捗dialog用の最小JSON。HTMLと同じjob modelを使う |
 
 POSTはDBを変更しない。trace cacheと利用実測spoolだけを書ける。CSRF tokenを必須にし、
-同一sessionのjobは共有する。JavaScript有効時だけdialog内でJSONをpollし、無効時は状態ページの
-手動更新または短い`Refresh`応答ヘッダで完了を待てる。
+同一sessionのjobは共有する。状態ページの手動更新または短い`Refresh`応答ヘッダで完了を待てる。
 
 ### 7.3 error contract
 
@@ -376,8 +394,12 @@ DOM操作、閲覧を壊さなければBを採用する。Cは別portだけで�
 
 ## 9. frontend方針
 
+> 2026-07-25: 本節はv1（SSR-MPA）時点の方針。[ADR 0012](adr/0012-dashboard-client-rendered.md)により
+> 主入口のv2はTypeScript/Preact＋esbuildのbuild stepを持つクライアント描画へ移行した。
+
 - v1はSSR-MPAとし、framework/build stepを導入しない。標準ライブラリのHTTP serverと
   Python renderer、HTML/CSS、小さなES moduleだけで実装する。
+  （→ [ADR 0012](adr/0012-dashboard-client-rendered.md)でv2はframework＋build stepを導入）
 - 数値集計、価格計算、cause分類、一覧rendererをJavaScriptで行わない。JSはtrace進捗dialog、
   `visibilitychange/pageshow`時のhealth確認、使いやすさの漸進強化だけを担う。
 - JSが挿入する文字列は`textContent`/安全な属性設定を使い、生データを`innerHTML`へ渡さない。
@@ -386,6 +408,7 @@ DOM操作、閲覧を壊さなければBを採用する。Cは別portだけで�
 - loading、empty、stale、partial/unknown、errorを正常系と同じ密度で設計する。
 - viewmodelやjob応答をlocalStorage/IndexedDBへ永続保存しない。表示設定だけを保存できる。
 - JavaScript無効の実ブラウザE2Eを必須にし、「fallback」ではなくMPAの基本動作として扱う。
+  （→ [ADR 0012](adr/0012-dashboard-client-rendered.md)でv2はJavaScript前提となり、この要件は撤回）
 
 ## 10. 起動・終了・導線
 
@@ -549,6 +572,7 @@ WALが存在する実DB相当fixtureをquery-only readerで参照できる。
 - [ ] preset/任意日付/project/tabを変更するとURLと内容が一致する。
 - [ ] GET formと実在するlinkだけで、戻る・進む・reload・別タブの状態を再現できる。
 - [ ] JavaScript無効でもoverview、filter、detail、trace生成待ち画面を操作できる。
+  （v1のみに適用。v2は[ADR 0012](adr/0012-dashboard-client-rendered.md)によりJavaScript前提で対象外）
 - [ ] dashboardと同条件のCLI/静的HTMLで集計値が一致する。
 - [ ] prompt/session IDをコピーまたは入力しなくても詳細へ到達できる。
 - [ ] 未生成/stale traceが生成され、対象prompt/requestへfocusして開く。
@@ -580,7 +604,9 @@ WALが存在する実DB相当fixtureをquery-only readerで参照できる。
 ## 16. prototypeで固定する残件
 
 SSR-MPA、標準`ThreadingHTTPServer`、query-only reader、既定port、認証寿命、非idle-shutdownは
-本設計で確定した。実装中のprototypeで判断する残件は次に限定する。
+本設計で確定した（SSR-MPAは[ADR 0012](adr/0012-dashboard-client-rendered.md)で主入口としては撤回。
+標準`ThreadingHTTPServer`・query-only reader・既定port・認証寿命・非idle-shutdownは変更なし）。
+実装中のprototypeで判断する残件は次に限定する。
 
 1. trace隔離は、response headerを最低条件として、`sandbox allow-scripts`と別loopback portのどちらを
    上乗せするか。hash navigation、DOM操作、認証面、lifecycleの実ブラウザ結果で決める。
@@ -597,7 +623,7 @@ SSR-MPA、標準`ThreadingHTTPServer`、query-only reader、既定port、認証�
 |---|---|
 | S1 | 採用。trace response CSP/XFOを必須化し、opaque/cookie非共有originをPhase 2出荷gateに設定（§8.3、§11） |
 | S2 | 採用。ただしspike実測で方式を再決定。`mode=rw`＋`query_only`はclose時checkpointでmain DBを書くため棄却し、`mode=ro`＋allowlist authorizerを採用（§6.3、§6.4、§11、Phase 0） |
-| S3 | 採用。v1をSSR-MPAに固定し、JSは漸進強化だけ（§4、§7、§9） |
+| S3 | 採用。v1をSSR-MPAに固定し、JSは漸進強化だけ（§4、§7、§9）。**2026-07-25更新**: 主入口としては[ADR 0012](adr/0012-dashboard-client-rendered.md)がこの結論を撤回し、クライアント描画(v2)へ移行（08-dashboard-fb.md S3も参照） |
 | S4 | 採用。heartbeat/idle shutdownをv1から削除し、明示stopとpage復帰時health確認へ変更（§10） |
 | S5 | 採用。30日・256MiB LRU、manifest、doctor表示を追加（§8.2） |
 | F1 | 指摘を補正して採用。markupの正は既に`render.py`だが、builderのSQL/集計と描画呼出しを純view modelへ分離（Phase 0） |

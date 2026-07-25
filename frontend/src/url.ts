@@ -26,6 +26,27 @@ function withView(pairs: Array<[string, string]>): string {
 export const VIEWS = ["overview", "period", "trend", "cache", "dist"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
+/** Detail screens are intentionally separate from the five comparison tabs. */
+export const DETAILS = ["prompt", "session"] as const;
+export type DetailName = (typeof DETAILS)[number];
+export type Route =
+  | { kind: "view"; name: ViewName }
+  | { kind: "detail"; name: DetailName; id: string };
+
+export function isDetailName(value: string): value is DetailName {
+  return (DETAILS as readonly string[]).includes(value);
+}
+
+/** The current tab/detail route represented by the URL. */
+export function routeFromSearch(search: string): Route {
+  const params = new URLSearchParams(search.replace(/^\?/, ""));
+  const value = params.get("view");
+  if (isDetailName(value ?? "")) {
+    return { kind: "detail", name: value as DetailName, id: params.get("id") ?? "" };
+  }
+  return { kind: "view", name: viewFromSearch(search) };
+}
+
 /** The current view from a query string (defaults to overview for a bare/unknown value). */
 export function viewFromSearch(search: string): ViewName {
   const value = new URLSearchParams(search.replace(/^\?/, "")).get("view");
@@ -47,6 +68,23 @@ export function viewQuery(view: string, base: RequestMeta): string {
   return buildQuery(view, base, {});
 }
 
+/** Query for an in-app detail drill, retaining the full resolved filter context. */
+export function detailQuery(detail: DetailName, id: string, base: RequestMeta): string {
+  const query = buildQuery(detail, base, {});
+  const pairs = new URLSearchParams(query);
+  pairs.set("id", id);
+  const ordered: Array<[string, string]> = [
+    ["view", detail],
+    ["id", id],
+  ];
+  for (const [key, value] of pairs) {
+    if (key !== "view" && key !== "id") {
+      ordered.push([key, value]);
+    }
+  }
+  return withView(ordered);
+}
+
 /**
  * Build a query string for `view` from the current resolved request plus an edit. A `range`
  * edit drops explicit from/to (they are mutually exclusive server-side); otherwise explicit
@@ -54,6 +92,9 @@ export function viewQuery(view: string, base: RequestMeta): string {
  */
 export function buildQuery(view: string, base: RequestMeta, edit: FilterEdit): string {
   const pairs: Array<[string, string]> = [["view", view]];
+  if (isDetailName(view) && base.id) {
+    pairs.push(["id", base.id]);
+  }
   if (edit.range !== undefined) {
     pairs.push(["range", edit.range]);
   } else {

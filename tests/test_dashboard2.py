@@ -23,9 +23,11 @@ from metsuke import ledger
 from metsuke.dashboard import server
 from metsuke.dashboard.db import connect_dashboard
 from metsuke.dashboard2 import web
-from metsuke.viewmodel import cache, dist, overview, period, trend
+from metsuke.viewmodel import cache, dist, overview, period, prompt, session, trend
 from metsuke.viewmodel.common import Page, Window, to_jsonable
 from test_dashboard_auth import (  # noqa: F401  (helpers + fixture deps reused)
+    AUTH_PROMPT_ID,
+    AUTH_SESSION_ID,
     MutableClock,
     _bootstrap,
     _headers,
@@ -134,7 +136,7 @@ def test_v2_dashboard_shell_links_bundle_and_is_csp_safe(v2_server):
     _assert_shell_csp_safe(body)
 
 
-# --- routing: /dashboard is now v2; v1 moved to /v1/dashboard ----------------------
+# --- routing: /dashboard is the single client-rendered surface ---------------------
 
 
 def test_default_dashboard_path_serves_the_v2_shell(v2_server):
@@ -153,29 +155,6 @@ def test_default_dashboard_path_serves_the_v2_shell(v2_server):
     assert '<div id="app"></div>' in text
     # None of v1's SSR main-view markup is served at the default path.
     assert '<form method="get"' not in text
-
-
-def test_v1_dashboard_serves_ssr_with_rebased_internal_links(v2_server):
-    """`/v1/dashboard` is the fully-functional v1 SSR surface with rebased links."""
-
-    _, cookie, _ = _bootstrap(v2_server)
-    # A bare query canonicalizes to `/v1/dashboard?...`, never `/dashboard` (now v2).
-    status, _, headers = _request(
-        v2_server.port, "/v1/dashboard", headers={"Cookie": cookie}
-    )
-    assert status == 303
-    location = _headers(headers)["Location"]
-    assert location.startswith("/v1/dashboard?")
-    status, body, _ = _request(v2_server.port, location, headers={"Cookie": cookie})
-    assert status == 200
-    text = body.decode()
-    assert "metsuke dashboard" in text
-    # Every main-view link is rebased onto /v1/dashboard so v1 stays self-contained.
-    assert '<form method="get" action="/v1/dashboard">' in text
-    assert '<a class="tab" href="/v1/dashboard?' in text
-    assert '<a class="preset" href="/v1/dashboard?' in text
-    # The v2 client bundle never leaks into the v1 SSR surface.
-    assert "/v2/app.js" not in text
 
 
 # --- API: authenticated JSON that matches overview.query --------------------------
@@ -379,3 +358,116 @@ def test_v2_api_trend_rejects_bad_query_as_json(v2_server):
     assert status == 400
     assert _headers(headers)["Content-Type"] == "application/json; charset=utf-8"
     assert json.loads(body) == {"error": "bad_request"}
+
+
+# --- prompt / session detail API: shared resolver + shared view models -------------
+
+
+@pytest.mark.parametrize("kind", ["prompt", "session"])
+def test_v2_detail_api_requires_auth(v2_server, kind):
+    identifier = AUTH_PROMPT_ID if kind == "prompt" else AUTH_SESSION_ID
+    status, _, _ = _request(
+        v2_server.port,
+        f"/v2/api/{kind}?view={kind}&id={identifier}&from=2027-01-14&to=2027-01-14",
+    )
+    assert status == 401
+
+
+@pytest.mark.parametrize(
+    ("kind", "identifier", "query_model"),
+    [
+        ("prompt", AUTH_PROMPT_ID, prompt.query),
+        ("session", AUTH_SESSION_ID, session.query),
+    ],
+)
+def test_v2_detail_api_json_matches_shared_viewmodel(
+    v2_server, kind, identifier, query_model
+):
+    _, cookie, _ = _bootstrap(v2_server)
+    path = (
+        f"/v2/api/{kind}?view={kind}&id={identifier}"
+        "&from=2027-01-14&to=2027-01-14&project=auth-fixture&limit=20"
+    )
+    status, body, headers = _request(v2_server.port, path, headers={"Cookie": cookie})
+    assert status == 200
+    assert _headers(headers)["Content-Type"] == "application/json; charset=utf-8"
+    assert _headers(headers)["Cache-Control"] == "no-store"
+    payload = json.loads(body)
+
+    with closing(connect_dashboard(v2_server.database_path)) as conn:
+        model = query_model(conn, identifier)
+    assert payload["model"] == to_jsonable(model)
+    assert payload["request"] == {
+        "view": kind,
+        "id": identifier,
+        "preset": "yesterday",
+        "from": "2027-01-14",
+        "to": "2027-01-14",
+        "project": "auth-fixture",
+        "limit": 20,
+        "order": "desc",
+        "canonical_query": (
+            f"view={kind}&id={identifier}&from=2027-01-14&to=2027-01-14"
+            "&project=auth-fixture&limit=20"
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "identifier"),
+    [("prompt", AUTH_PROMPT_ID), ("session", AUTH_SESSION_ID)],
+)
+def test_v2_detail_api_normalizes_unique_prefix(v2_server, kind, identifier):
+    _, cookie, _ = _bootstrap(v2_server)
+    prefix = identifier[:8]
+    path = (
+        f"/v2/api/{kind}?view={kind}&id={prefix}"
+        "&from=2027-01-14&to=2027-01-14"
+    )
+    status, body, _ = _request(v2_server.port, path, headers={"Cookie": cookie})
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["request"]["id"] == identifier
+    assert f"id={identifier}" in payload["request"]["canonical_query"]
+    assert payload["model"][f"{kind}_id"] == identifier
+
+
+@pytest.mark.parametrize(
+    ("kind", "identifier"),
+    [
+        ("prompt", "../../etc/passwd"),
+        ("prompt", "%2e%2e%2fetc%2fpasswd"),
+        ("prompt", "short"),
+        ("prompt", "contains.dot"),
+        ("session", "%ZZ"),
+    ],
+)
+def test_v2_detail_api_rejects_invalid_ids_before_database_access(
+    v2_server, monkeypatch, kind, identifier
+):
+    _, cookie, _ = _bootstrap(v2_server)
+
+    def unexpected_connect(_path):
+        raise AssertionError("invalid detail id reached the database boundary")
+
+    monkeypatch.setattr(server, "connect_dashboard", unexpected_connect)
+    path = (
+        f"/v2/api/{kind}?view={kind}&id={identifier}"
+        "&from=2027-01-14&to=2027-01-14"
+    )
+    status, body, _ = _request(v2_server.port, path, headers={"Cookie": cookie})
+    assert status == 400
+    assert json.loads(body) == {"error": "bad_request"}
+
+
+@pytest.mark.parametrize("kind", ["prompt", "session"])
+def test_v2_detail_api_missing_id_is_safe_404(v2_server, kind):
+    _, cookie, _ = _bootstrap(v2_server)
+    missing = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    path = (
+        f"/v2/api/{kind}?view={kind}&id={missing}"
+        "&from=2027-01-14&to=2027-01-14"
+    )
+    status, body, _ = _request(v2_server.port, path, headers={"Cookie": cookie})
+    assert status == 404
+    assert json.loads(body) == {"error": "not_found"}
