@@ -1073,6 +1073,45 @@ def test_hook_spool_archive_ingest_and_rebuild(env):
     conn.close()
 
 
+def test_hook_ingest_accepts_legacy_and_current_envelopes(env):
+    home = env.parent / "metsuke-home"
+    spool = home / "spool/hooks"
+    spool.mkdir(parents=True)
+    envelopes = [
+        {
+            "ccw_event": "git_commit",
+            "ccw_ts": 123.5,
+            "payload": {"session_id": "legacy-session", "prompt_id": "legacy-prompt"},
+        },
+        {
+            "metsuke_event": "Stop",
+            "metsuke_ts": 124.5,
+            "payload": {"session_id": "current-session", "prompt_id": "current-prompt"},
+        },
+        {"payload": {"session_id": "invalid-session"}},
+    ]
+    (spool / "envelopes.ndjson").write_text(
+        "\n".join(json.dumps(envelope) for envelope in envelopes) + "\n"
+    )
+    conn = ledger.connect()
+    stats = ingest.run(conn)
+    rows = conn.execute(
+        "SELECT ts,kind,session_id,prompt_id,payload_json FROM hook_event ORDER BY ts"
+    ).fetchall()
+    assert [
+        (row["ts"], row["kind"], row["session_id"], row["prompt_id"])
+        for row in rows
+    ] == [
+        (123.5, "git_commit", "legacy-session", "legacy-prompt"),
+        (124.5, "Stop", "current-session", "current-prompt"),
+    ]
+    assert json.loads(rows[0]["payload_json"])["ccw_event"] == "git_commit"
+    assert stats.quarantined == 1
+    quarantine = conn.execute("SELECT reason FROM quarantine").fetchone()
+    assert quarantine["reason"] == "ValueError('invalid hook envelope')"
+    conn.close()
+
+
 def test_hook_spool_is_batched_and_manifest_cursor_is_incremental(env):
     home = env.parent / "metsuke-home"
     spool = home / "spool/hooks"
