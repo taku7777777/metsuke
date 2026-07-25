@@ -42,23 +42,14 @@ WITH priced AS (
             (
                 COALESCE(i.input_tok, 0) * p.in_usd
                 + COALESCE(i.cache_read_tok, 0) * p.in_usd * p.cache_read_x
-                + COALESCE(i.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
-                + COALESCE(i.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
                 + COALESCE(i.output_tok, 0) * p.out_usd
             ) / 1000000.0
             * (CASE WHEN r.service_tier = 'batch' THEN p.batch_x ELSE 1.0 END)
             * (CASE WHEN r.speed = 'fast' THEN p.fast_x ELSE 1.0 END)
             * (CASE WHEN r.geo LIKE 'us%' THEN p.geo_us_x ELSE 1.0 END)
         ) AS token_cost_usd,
-        SUM(
-            (
-                COALESCE(i.cache_w5m_tok, 0) * p.in_usd * p.cache_w5m_x
-                + COALESCE(i.cache_w1h_tok, 0) * p.in_usd * p.cache_w1h_x
-            ) / 1000000.0
-            * (CASE WHEN r.service_tier = 'batch' THEN p.batch_x ELSE 1.0 END)
-            * (CASE WHEN r.speed = 'fast' THEN p.fast_x ELSE 1.0 END)
-            * (CASE WHEN r.geo LIKE 'us%' THEN p.geo_us_x ELSE 1.0 END)
-        ) AS cache_write_usd
+        -- Iteration cache-write is held by the top-level request, so do not add it.
+        0 AS cache_write_usd
     FROM request_iteration i
     JOIN request r ON r.request_id=i.request_id
     LEFT JOIN price p ON p.rowid = (
@@ -68,7 +59,15 @@ WITH priced AS (
           AND (candidate.valid_to IS NULL OR date(r.ts,'unixepoch')<candidate.valid_to)
         ORDER BY candidate.valid_from DESC LIMIT 1
     )
-    WHERE i.kind!='message' AND r.is_synthetic=0
+    WHERE i.kind != CASE
+              WHEN EXISTS (
+                  SELECT 1 FROM request_iteration fallback
+                  WHERE fallback.request_id=i.request_id
+                    AND fallback.kind='fallback_message'
+              ) THEN 'fallback_message'
+              ELSE 'message'
+          END
+      AND r.is_synthetic=0
     GROUP BY i.request_id
 ), known_cost AS (
 SELECT
@@ -530,7 +529,14 @@ WITH gaps AS (
         GROUP_CONCAT(DISTINCT COALESCE(i.model,r.model)) AS models
     FROM request_iteration i
     JOIN request r ON r.request_id=i.request_id
-    WHERE i.kind!='message'
+    WHERE i.kind != CASE
+              WHEN EXISTS (
+                  SELECT 1 FROM request_iteration fallback
+                  WHERE fallback.request_id=i.request_id
+                    AND fallback.kind='fallback_message'
+              ) THEN 'fallback_message'
+              ELSE 'message'
+          END
       AND COALESCE(i.model,r.model) IS NOT NULL
       AND NOT EXISTS (
         SELECT 1 FROM price p
@@ -591,7 +597,7 @@ FROM (SELECT COUNT(DISTINCT r.model) n,GROUP_CONCAT(DISTINCT r.model) models
           AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)))
 UNION ALL
 SELECT 'iteration_usage_mismatches',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,
-       CAST(n AS TEXT),'requests whose message iterations differ from top-level usage'
+       CAST(n AS TEXT),'requests whose baseline iterations differ from top-level usage'
 FROM iteration_mismatches
 UNION ALL
 SELECT 'unpriced_iteration_models',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,

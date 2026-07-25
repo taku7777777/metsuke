@@ -119,17 +119,19 @@ def test_nonmessage_iteration_cost_uses_its_own_model_without_double_counting(
            VALUES ('iteration-cost',?,?,?,?,?,?,?,?)""",
         [
             (0, "message", None, 4, 10, 0, 0, 0),
-            (1, "advisor_message", "claude-opus-4-8", 100, 20, 0, 0, 0),
+            (1, "advisor_message", "claude-opus-4-8", 100, 20, 0, 123, 456),
         ],
     )
 
     top_level_cost = (4 * 10 + 10 * 50) / 1_000_000
     advisor_cost = (100 * 5 + 20 * 25) / 1_000_000
     request_cost = conn.execute(
-        "SELECT token_cost_usd,cost_usd FROM v_request_cost WHERE request_id='iteration-cost'"
+        """SELECT token_cost_usd,cost_usd,cache_write_usd
+           FROM v_request_cost WHERE request_id='iteration-cost'"""
     ).fetchone()
     assert request_cost["token_cost_usd"] == pytest.approx(top_level_cost + advisor_cost)
     assert request_cost["cost_usd"] == pytest.approx(top_level_cost + advisor_cost)
+    assert request_cost["cache_write_usd"] == 0
     assert request_cost["cost_usd"] != pytest.approx(2 * top_level_cost + advisor_cost)
     assert conn.execute(
         "SELECT cost_usd FROM v_prompt_cost WHERE prompt_id='p'"
@@ -137,6 +139,73 @@ def test_nonmessage_iteration_cost_uses_its_own_model_without_double_counting(
     assert conn.execute("SELECT cost_usd FROM v_daily").fetchone()[0] == pytest.approx(
         top_level_cost + advisor_cost
     )
+    conn.close()
+
+
+def test_fallback_iteration_cost_adds_initial_message_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    ts = dt.datetime.fromisoformat("2026-07-20T12:00:00+00:00").timestamp()
+    conn.execute(
+        """INSERT INTO request
+           (request_id,session_id,lineage_id,prompt_id,ts,model,input_tok,output_tok,
+            cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES ('fallback-cost','s','s','p',?,'claude-opus-4-8',
+                   2,213,27461,0,314,0,'transcript')""",
+        (ts,),
+    )
+    conn.executemany(
+        """INSERT INTO request_iteration
+           (request_id,seq,kind,model,input_tok,output_tok,cache_read_tok,
+            cache_w5m_tok,cache_w1h_tok)
+           VALUES ('fallback-cost',?,?,?,?,?,?,?,?)""",
+        [
+            (0, "message", "claude-fable-5", 2, 1_144, 29_231, 0, 314),
+            (1, "fallback_message", "claude-opus-4-8", 2, 213, 27_461, 0, 0),
+        ],
+    )
+
+    top_level_cost = (
+        2 * 5 + 213 * 25 + 27_461 * 5 * 0.1 + 314 * 5 * 2
+    ) / 1_000_000
+    initial_message_cost = (
+        2 * 10 + 1_144 * 50 + 29_231 * 10 * 0.1
+    ) / 1_000_000
+    request_cost = conn.execute(
+        """SELECT token_cost_usd,cost_usd,cache_write_usd
+           FROM v_request_cost WHERE request_id='fallback-cost'"""
+    ).fetchone()
+    assert request_cost["token_cost_usd"] == pytest.approx(
+        top_level_cost + initial_message_cost
+    )
+    assert request_cost["cost_usd"] == pytest.approx(
+        top_level_cost + initial_message_cost
+    )
+    assert request_cost["cache_write_usd"] == pytest.approx(314 * 5 * 2 / 1_000_000)
+
+    conn.execute(
+        """INSERT INTO request
+           (request_id,session_id,lineage_id,prompt_id,ts,model,input_tok,output_tok,
+            cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES ('fallback-unpriced','s','s','p',?,'claude-opus-4-8',
+                   1,1,0,0,0,0,'transcript')""",
+        (ts,),
+    )
+    conn.executemany(
+        """INSERT INTO request_iteration
+           (request_id,seq,kind,model,input_tok,output_tok,cache_read_tok,
+            cache_w5m_tok,cache_w1h_tok)
+           VALUES ('fallback-unpriced',?,?,?,?,?,?,?,?)""",
+        [
+            (0, "message", "claude-unknown-initial", 1, 1, 0, 0, 0),
+            (1, "fallback_message", "claude-opus-4-8", 1, 1, 0, 0, 0),
+        ],
+    )
+    health = conn.execute(
+        """SELECT status,value,detail FROM v_health
+           WHERE check_name='unpriced_iteration_models'"""
+    ).fetchone()
+    assert tuple(health) == ("fail", "1", "claude-unknown-initial")
     conn.close()
 
 

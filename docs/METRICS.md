@@ -21,8 +21,11 @@
 - **単位**: USD/日。
 - **健全域**: 利用者が設定した日次予算以下。分布で語り、直近4週の p50/p90 を添える。
 - **罠**: 中断分の output は未計上（下限値）。プロンプト帰属の欠けの影響は受けない（v_daily が正）。
-  `advisor_message` / `fallback_message` のiterationはtop-level usage外なので、iteration自身の
-  モデル単価で親requestへ加算する。`message` iterationはtop-levelと重複するため加算しない。
+  top-level usageに対応するiteration（`fallback_message` があればそれ、無ければ `message`）は
+  top-levelと重複するため加算しない。それ以外は別モデルによる別の課金対象呼び出しなので
+  iteration自身のモデル単価で加算する。フォールバック時はtop-levelがフォールバック後の
+  呼び出しを指すため、**加算対象は初回試行の `message`** になる。iterationのcache-writeは
+  top-levelが保持しているため加算しない。
   OTel-onlyのTTL不明分を全額1時間書込として確定計上しない。`cost_usd`と
   `cost_lo_usd..cost_hi_usd`を混同せず、レンジを表示できない場所では確定額と明記する。
   OTelの`query_source=web_search_tool`は、transcript側に観測済み`server_tool_use`がなければ
@@ -156,8 +159,8 @@
 ## 11. 計測ヘルス
 
 - **定義**: 台帳鮮度（`MAX(request.ts)` と hook活動の乖離 = state.json `stale`）・quarantine増分・
-  未知モデル（price join 不成立）・message iteration合計とtop-level usageの不一致件数・
-  非message iterationの単価未解決モデル・OTel-only TTL不明requestの件数/トークン量・
+  未知モデル（price join 不成立）・baseline iteration合計とtop-level usageの不一致件数・
+  加算対象iterationの単価未解決モデル・OTel-only TTL不明requestの件数/トークン量・
   第2推定器乖離（直近48時間でrequest_id対応した
   OTel `cost_usd_sdk` vs 自前計算のセッション別中央値、±10%目安）。statuslineのセッション累積値は
   サブエージェント集約範囲が異なるため、この整合判定には使わない。

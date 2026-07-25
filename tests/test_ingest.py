@@ -829,6 +829,76 @@ def test_final_usage_iterations_are_retained_and_anomalies_quarantined(env):
     conn.close()
 
 
+def test_fallback_iteration_is_the_top_level_usage_baseline(env):
+    path = env / "project" / "fallback-iterations.jsonl"
+    path.parent.mkdir()
+    usage = {
+        "input_tokens": 2,
+        "output_tokens": 213,
+        "cache_read_input_tokens": 27_461,
+        "cache_creation_input_tokens": 0,
+        "cache_creation": {
+            "ephemeral_5m_input_tokens": 0,
+            "ephemeral_1h_input_tokens": 314,
+        },
+        "service_tier": "standard",
+        "iterations": [
+            {
+                "type": "message",
+                "model": "claude-fable-5",
+                "input_tokens": 2,
+                "output_tokens": 1_144,
+                "cache_read_input_tokens": 29_231,
+                "cache_creation_input_tokens": 314,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0,
+                    "ephemeral_1h_input_tokens": 314,
+                },
+            },
+            {
+                "type": "fallback_message",
+                "model": "claude-opus-4-8",
+                "input_tokens": 2,
+                "output_tokens": 213,
+                "cache_read_input_tokens": 27_461,
+                "cache_creation_input_tokens": 0,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0,
+                    "ephemeral_1h_input_tokens": 0,
+                },
+            },
+        ],
+    }
+    path.write_text(json.dumps(_rec(45, requestId="req_FALLBACK", message={
+        "id": "msg_FALLBACK",
+        "model": "claude-opus-4-8",
+        "usage": usage,
+        "stop_reason": "end_turn",
+        "content": [],
+    })) + "\n")
+
+    archiver.run(env)
+    conn = ledger.connect()
+    ingest.run(conn)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM quarantine WHERE reason='iteration usage mismatch'"
+    ).fetchone()[0] == 0
+    request = conn.execute(
+        """SELECT input_tok,output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok
+           FROM request WHERE request_id='req_FALLBACK'"""
+    ).fetchone()
+    assert tuple(request) == (2, 213, 27_461, 0, 314)
+    iterations = conn.execute(
+        """SELECT kind,model,input_tok,output_tok,cache_read_tok,
+                  cache_w5m_tok,cache_w1h_tok
+           FROM request_iteration WHERE request_id='req_FALLBACK' ORDER BY seq"""
+    ).fetchall()
+    assert [row["kind"] for row in iterations] == ["message", "fallback_message"]
+    assert iterations[0]["model"] == "claude-fable-5"
+    assert tuple(iterations[0][2:]) == (2, 1_144, 29_231, 0, 314)
+    conn.close()
+
+
 def test_empty_usage_iterations_are_not_quarantined(env):
     path = env / "project" / "empty-iterations.jsonl"
     path.parent.mkdir()
