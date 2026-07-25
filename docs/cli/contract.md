@@ -10,7 +10,7 @@
 
 | 対応 | 非対応 |
 |---|---|
-| `today` `explain` `trace` `nudges` `invoice` `roi` `task status` `config` `prices` `ttl-review` `doctor` | `week` `view` `mark` `done` `task start/attach/finish` `regime` `approve` `sync` `archive` `rebuild` `verify` `backup` `backup-verify` `install` `uninstall` `unlock` `deadman` `notify-test` |
+| `today` `explain` `trace` `nudges` `invoice` `cost sync/status` `roi` `task status` `config` `prices` `ttl-review` `doctor` | `week` `view` `mark` `done` `task start/attach/finish` `regime` `approve` `sync` `archive` `rebuild` `verify` `backup` `backup-verify` `install` `uninstall` `unlock` `deadman` `notify-test` |
 
 - 対応コマンドの `--json` は**端末出力と同一スキーマ**を返す（表示用に丸めた値を別に持たない）。
 - `view` は HTML 生成が本体で、stdout には**生成先パス1行**のみを出す（パイプで扱える）。

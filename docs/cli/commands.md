@@ -49,6 +49,7 @@ cmux外ではmacOSの`open`を使う。cmuxでHTMLを開けなかった場合は
 | `metsuke roi --add-cost <maintenance\|review\|interruption\|storage\|other> [--minutes N] [--usd N] [--note]` | ツール自身の運用コストを追加 |
 | `metsuke regime add <kind> <detail>` | 外生ショックの記録（CLAUDE.md改変・MCP追加・休暇週等） |
 | `metsuke invoice [<YYYY-MM> <usd>] [--note] [--check YYYY-MM] [--json]` | 月次請求の手入力と突合 |
+| `metsuke cost <sync --from YYYY-MM-DD --to YYYY-MM-DD --workspace wrkspc_… \| status [--days N] [--workspace wrkspc_…]> [--json]` | Anthropic Cost APIの日次実額を同期し、tokens＋web_searchの未説明残差を表示。`--to`は排他的。Admin keyは環境変数だけから読み保存しない |
 | `metsuke approve <proposal>` | AIアナリストの提案を承認。**提案全文を表示してから確認**（TTY必須・[contract.md §3](contract.md)） |
 
 これらは全て **spool 経由**で記録され、次の sync で ingester が台帳へ反映する

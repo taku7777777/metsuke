@@ -40,6 +40,7 @@ CONFIG_KEYS = (
     "METSUKE_TRACE_CACHE_MAX_MB",
     "METSUKE_TRACE_CACHE_MAX_AGE_DAYS",
     "METSUKE_RESTIC_REPO",
+    "METSUKE_ANTHROPIC_WORKSPACE_ID",
 )
 
 
@@ -202,6 +203,9 @@ def views_dir() -> Path:
 def otel_dir() -> Path:
     return home() / "otel"
 
+def official_cost_dir() -> Path:
+    return home() / "official-cost"
+
 
 def logs_dir() -> Path:
     return home() / "logs"
@@ -243,7 +247,7 @@ def ensure_dirs() -> None:
     for d in (
         home(), archive_dir(), segments_dir(), state_dir(), logs_dir(), otel_dir(),
         hooks_spool_dir(), proposals_dir(), reports_dir(), traces_dir(), views_dir(),
-        handoffs_dir(),
+        handoffs_dir(), official_cost_dir(),
     ):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, DIR_MODE)

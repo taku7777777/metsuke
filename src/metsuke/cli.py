@@ -64,6 +64,17 @@ def main(argv: list[str] | None = None) -> int:
     p_invoice.add_argument("--note")
     p_invoice.add_argument("--check", metavar="YYYY-MM")
     p_invoice.add_argument("--json", action="store_true")
+    p_cost = sub.add_parser("cost", help="sync and reconcile official Anthropic daily costs")
+    cost_sub = p_cost.add_subparsers(dest="cost_cmd", required=True)
+    p_cost_sync = cost_sub.add_parser("sync")
+    p_cost_sync.add_argument("--from", dest="date_from", required=True)
+    p_cost_sync.add_argument("--to", dest="date_to", required=True)
+    p_cost_sync.add_argument("--workspace")
+    p_cost_sync.add_argument("--json", action="store_true")
+    p_cost_status = cost_sub.add_parser("status")
+    p_cost_status.add_argument("--days", type=int, default=14)
+    p_cost_status.add_argument("--workspace")
+    p_cost_status.add_argument("--json", action="store_true")
     p_roi = sub.add_parser("roi", help="tool return on investment")
     p_roi.add_argument("--json", action="store_true")
     p_roi.add_argument("--days", type=int, help="limit ROI to the latest N days")
@@ -242,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "invoice":
         return _invoice(args)
+    if args.cmd == "cost":
+        return _cost(args)
 
     if args.cmd == "roi":
         if args.add_cost:
@@ -913,6 +926,103 @@ def _invoice(args) -> int:
         print(json.dumps(data, ensure_ascii=False))
     else:
         print(f"invoice {args.month} ${args.usd:.2f} recorded; next sync will update the ledger")
+    return 0
+
+
+def _cost(args) -> int:
+    from . import config, ledger, official_cost
+
+    if args.cost_cmd == "sync":
+        try:
+            result = official_cost.sync(args.date_from, args.date_to, args.workspace)
+        except (ValueError, RuntimeError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2 if isinstance(exc, ValueError) else 1
+        with _sync_lock(config.sync_lock_path(), blocking=True):
+            conn = ledger.connect()
+            result["ingested_rows"] = official_cost.ingest(conn)
+            conn.commit()
+            conn.close()
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print(
+                f"official cost synced: {result['from']}..{result['to_exclusive']} "
+                f"(exclusive), {result['rows']} rows / {result['pages']} page(s)"
+            )
+            print("  code_execution is retained as an out-of-scope reference and excluded from residual")
+        return 0
+
+    if args.days < 1:
+        print("--days must be at least 1", file=sys.stderr)
+        return 2
+    if not ledger.db_path().exists():
+        print("ledger not found", file=sys.stderr)
+        return 1
+    workspace = args.workspace or config.value("METSUKE_ANTHROPIC_WORKSPACE_ID")
+    conn = ledger.connect_readonly()
+    params: list[object] = [args.days]
+    workspace_sql = ""
+    if workspace:
+        workspace_sql = " AND workspace_id=?"
+        params.append(workspace)
+    rows = conn.execute(
+        """SELECT * FROM v_cost_reconciliation_daily
+           WHERE day_utc>=date('now',printf('-%d days',?))"""
+        + workspace_sql
+        + " ORDER BY day_utc DESC",
+        params,
+    ).fetchall()
+    interruptions = conn.execute(
+        """SELECT COALESCE(SUM(n_lost_interruptions),0) n,
+                  COALESCE(SUM(input_side_lower_usd),0) input_lower,
+                  COALESCE(SUM(output_p50_estimate_usd),0) output_p50,
+                  COALESCE(SUM(output_p90_estimate_usd),0) output_p90
+           FROM v_unaccounted
+           WHERE day>=date('now','localtime',printf('-%d days',?))""",
+        (args.days,),
+    ).fetchone()
+    errors = conn.execute(
+        """SELECT COALESCE(SUM(n_api_errors),0) n,
+                  COALESCE(SUM(p50_exposure_usd),0) p50,
+                  COALESCE(SUM(p90_exposure_usd),0) p90
+           FROM v_api_error_exposure
+           WHERE day>=date('now','localtime',printf('-%d days',?))""",
+        (args.days,),
+    ).fetchone()
+    conn.close()
+    data = {
+        "days": args.days,
+        "workspace_id": workspace,
+        "daily": [dict(row) for row in rows],
+        "estimates_not_in_ledger_total": {
+            "lost_interruptions": dict(interruptions),
+            "api_error_exposure": dict(errors),
+        },
+    }
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False))
+        return 0
+    if not rows:
+        print("no official Cost API data; run `metsuke cost sync --from ... --to ... --workspace ...`")
+    for row in rows:
+        official = row["official_token_usd"] + row["official_web_search_usd"]
+        ledger_amount = row["ledger_token_usd"] + row["ledger_web_search_usd"]
+        share = (
+            100.0 * row["auto_visible_usd"] / row["total_visible_usd"]
+            if row["total_visible_usd"] else 0.0
+        )
+        print(
+            f"{row['day_utc']} official ${official:.2f} / ledger ${ledger_amount:.2f} "
+            f"/ unexplained {row['unexplained_residual_usd']:+.2f} "
+            f"/ Auto visible share {share:.1f}%"
+        )
+    print(
+        f"estimates (not added): lost interruptions {interruptions['n']} "
+        f"${interruptions['input_lower'] + interruptions['output_p50']:.2f}"
+        f"..${interruptions['input_lower'] + interruptions['output_p90']:.2f}; "
+        f"API errors {errors['n']} $0.00..${errors['p90']:.2f}"
+    )
     return 0
 
 
