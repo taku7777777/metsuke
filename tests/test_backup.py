@@ -47,6 +47,7 @@ def test_backup_includes_decision_artifacts(tmp_path, monkeypatch):
     assert str(config.archive_dir()) in command
     assert str(config.reports_dir()) in command
     assert str(config.handoffs_dir()) in command
+    assert str(config.official_cost_dir()) in command
     marker = json.loads((config.state_dir() / "last_backup.json").read_text())
     assert marker["repo"] == str(repo) and str(config.reports_dir()) in marker["targets"]
 

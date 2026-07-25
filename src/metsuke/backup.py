@@ -82,7 +82,7 @@ def run() -> int:
         path
         for path in (
             config.archive_dir(), config.reports_dir(), config.proposals_dir(),
-            config.handoffs_dir(), config.config_path(),
+            config.handoffs_dir(), config.official_cost_dir(), config.config_path(),
         )
         if path.exists()
     ]
