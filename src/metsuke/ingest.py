@@ -370,13 +370,16 @@ def _ingest_hooks(conn, entry, stats) -> None:
         try:
             rec = json.loads(line)
             payload = rec.get("payload") or {}
-            if not isinstance(payload, dict) or not rec.get("metsuke_event"):
+            # Accept legacy envelope keys so archived hook data remains replayable.
+            kind = rec.get("metsuke_event") if "metsuke_event" in rec else rec.get("ccw_event")
+            ts_value = rec.get("metsuke_ts") if "metsuke_ts" in rec else rec.get("ccw_ts")
+            if not isinstance(payload, dict) or not kind or ts_value is None:
                 raise ValueError("invalid hook envelope")
-            ts = float(rec["metsuke_ts"])
+            ts = float(ts_value)
             clean, _ = redact(line.decode("utf-8", "replace"))
             conn.execute(
                 "INSERT OR IGNORE INTO hook_event VALUES (?,?,?,?,?)",
-                (ts, rec["metsuke_event"], payload.get("session_id"), payload.get("prompt_id"), clean),
+                (ts, kind, payload.get("session_id"), payload.get("prompt_id"), clean),
             )
         except Exception as exc:
             conn.execute(
