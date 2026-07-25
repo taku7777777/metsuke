@@ -7,16 +7,16 @@ node. This module is the *entire* Python surface of v2:
 
 * :func:`shell_html` — the data-free HTML shell (``<div id="app">`` + external CSS/JS links).
   It is byte-identical for every authenticated request and carries no ledger data.
-* :func:`overview_json` — serializes the tested :class:`OverviewModel` to the JSON the
-  client fetches from ``/v2/api/overview``. Serialization is a pure transcription of the
-  typed DTOs via :func:`metsuke.viewmodel.common.to_jsonable`; no cost number is computed
-  or reformatted here.
+* :func:`overview_json` / :func:`view_json` / :func:`detail_json` — serialize the shared
+  view models to the JSON fetched from ``/v2/api/*``. Serialization is a pure transcription
+  of the typed DTOs via :func:`metsuke.viewmodel.common.to_jsonable`; no cost number is
+  computed or reformatted here.
 * :func:`asset_bytes` — locates a committed static asset by name.
 
 CSP contract: the shell has no inline ``<style>``, no ``style=`` attribute, no inline
 ``<script>`` body, and no ``on*=`` handler. The bundle loads from same-origin ``/v2/app.js``
 (``script-src 'self'``); the app styles from ``/v2/app.css`` (``style-src 'self'``); its only
-network call is a same-origin fetch to ``/v2/api/overview`` (``connect-src 'self'``).
+network calls are same-origin fetches to ``/v2/api/*`` (``connect-src 'self'``).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 from importlib import resources
 
-from ..dashboard.routes import DashboardRequest, canonical_query
+from ..dashboard.routes import DashboardRequest, canonical_query, detail_canonical_query
 from ..viewmodel import overview
 from ..viewmodel.common import to_jsonable
 
@@ -71,7 +71,13 @@ def _freshness_payload(freshness) -> dict:
     }
 
 
-def view_payload(request: DashboardRequest, model: object, freshness) -> dict:
+def view_payload(
+    request: DashboardRequest,
+    model: object,
+    freshness,
+    *,
+    identifier: str | None = None,
+) -> dict:
     """Assemble the API response: resolved request metadata + freshness + the serialized model.
 
     ``model`` is transcribed by :func:`to_jsonable` exactly — every number is passed through
@@ -85,27 +91,49 @@ def view_payload(request: DashboardRequest, model: object, freshness) -> dict:
     """
 
     window = request.window
+    request_payload = {
+        "view": request.view,
+        "preset": request.preset,
+        "from": window.start.isoformat(),
+        "to": window.end.isoformat(),
+        "project": window.project,
+        "limit": request.page.limit,
+        "order": request.page.order,
+        "canonical_query": (
+            detail_canonical_query(request, identifier)
+            if identifier is not None
+            else canonical_query(request)
+        ),
+    }
+    if identifier is not None:
+        request_payload["id"] = identifier
     return {
-        "request": {
-            "view": request.view,
-            "preset": request.preset,
-            "from": window.start.isoformat(),
-            "to": window.end.isoformat(),
-            "project": window.project,
-            "limit": request.page.limit,
-            "order": request.page.order,
-            "canonical_query": canonical_query(request),
-        },
+        "request": request_payload,
         "freshness": _freshness_payload(freshness),
         "model": to_jsonable(model),
     }
 
 
 def view_json(request: DashboardRequest, model: object, freshness) -> bytes:
-    """UTF-8 JSON bytes for a ``/v2/api/<view>`` response body (overview/period/dist)."""
+    """UTF-8 JSON bytes for a five-tab ``/v2/api/<view>`` response body."""
 
     return json.dumps(
         view_payload(request, model, freshness),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def detail_json(
+    request: DashboardRequest,
+    identifier: str,
+    model: object,
+    freshness,
+) -> bytes:
+    """UTF-8 JSON for prompt/session detail, using the shared view-model serializer."""
+
+    return json.dumps(
+        view_payload(request, model, freshness, identifier=identifier),
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")

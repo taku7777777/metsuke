@@ -178,6 +178,24 @@ J1/J5 の深掘り。ADR 0006（ADR 0003 の予約経路の発動 — 常設サ�
 **撤退基準**: 4週間でdashboardの利用が定着しない、または保守費が便益を上回る場合は、
 Metsuke.app＋静的な昨日summaryへ縮退する。ローカルHTTP面の安全性を担保できなければ公開しない。
 
+## Stage 9 — dashboard v2（クライアント描画）への一本化（2026-07-23〜・実装済み）
+
+Stage 8で確定したSSR-MPAは、列ソート・ホバー強調・画面間遷移が毎回サーバ往復になり、
+概要・期間・推移・キャッシュ・分布の5画面を同一の期間フィルタのまま見比べる中核体験が組めない
+という摩擦を運用で残した。dashboardの主入口をTypeScript/Preact＋esbuildによるクライアント描画
+（v2）へ移し、SSR-MPAは段階的に廃止する。決定は
+[ADR 0012](adr/0012-dashboard-client-rendered.md)。
+
+| # | タスク | 状態・受け入れ基準 |
+|---|---|---|
+| 9-1 | v2クライアントアプリ（TypeScript/Preact＋esbuild、概要・期間・推移・キャッシュ・分布の5画面）を実装し、既定パス`/dashboard`をv2化。v1のSSR主画面は`/v1/dashboard`へ移設 | 実装済み（`0691e9e`・`fe7bd7e`）。ビルド成果物を`src/metsuke/dashboard2/assets/`へ事前コミットし、利用者側のnode/npmを不要にする |
+| 9-2 | prompt/session詳細をv2へ移植（JSON APIとクライアント画面） | **実装済み**。共有viewmodel・既存識別子解決を使い、URL filterと履歴を保つ |
+| 9-3 | SSR描画（indexと詳細の両方）を削除し、単一実装にする | **実装済み**。旧詳細pathは検証・prefix解決後にv2へredirect。`state_page`・`trace_job_page`は意図的に維持 |
+| 9-4 | ビルド成果物のdrift・型・テストのCIゲート | 実装済み。`frontend` job（typecheck・test・`node frontend/build.mjs`実行後の`git diff`によるコミット済みバンドルの鮮度検査） |
+
+**撤退基準**: Stage 8のものを継承する。4週間でdashboardの利用が定着しない、または保守費が
+便益を上回る場合はMetsuke.app＋静的な昨日summaryへ縮退する。
+
 ## クリティカルパスと全体像
 
 ```
@@ -194,6 +212,7 @@ Week 4       Stage 5（完全性）
 2026-07-18〜 Stage 6（深掘りHTML）
 2026-07-20〜 Stage 7（精度・実験・運用性）
 2026-07-21〜 Stage 8（人間向け動的dashboard。設計確定・実装前）
+2026-07-23〜 Stage 9（dashboard v2＝クライアント描画への一本化。実装済み）
 ```
 
 ## 運用の定常状態（完成後）

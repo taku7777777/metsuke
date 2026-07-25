@@ -2,7 +2,15 @@
 // `connect-src 'self'`, so these fetches are allowed and nothing else can leave the origin.
 // Every view shares one envelope ({request, freshness, model}); only the model shape differs
 // (overview's typed DTOs vs. period/dist's node tree), so one fetch helper serves all.
-import type { OverviewResponse, ViewResponse } from "./types";
+import type {
+  DetailName,
+} from "./url";
+import type {
+  OverviewResponse,
+  PromptResponse,
+  SessionResponse,
+  ViewResponse,
+} from "./types";
 
 export class ApiError extends Error {
   readonly kind: string;
@@ -16,7 +24,7 @@ export class ApiError extends Error {
   }
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
+async function fetchJson<T>(url: string): Promise<{ payload: T; csrfToken: string | null }> {
   let response: Response;
   try {
     response = await fetch(url, { headers: { Accept: "application/json" } });
@@ -35,7 +43,12 @@ async function fetchJson<T>(url: string): Promise<T> {
     }
     throw new ApiError(kind, response.status);
   }
-  return (await response.json()) as T;
+  const payload = (await response.json()) as T;
+  const responseHeaders = (response as Response & { headers?: Headers }).headers;
+  return {
+    payload,
+    csrfToken: responseHeaders?.get("X-CSRF-Token") ?? null,
+  };
 }
 
 function apiUrl(view: string, search: string): string {
@@ -44,10 +57,24 @@ function apiUrl(view: string, search: string): string {
 }
 
 export function fetchOverview(search: string): Promise<OverviewResponse> {
-  return fetchJson<OverviewResponse>(apiUrl("overview", search));
+  return fetchJson<OverviewResponse>(apiUrl("overview", search)).then(({ payload }) => payload);
 }
 
 /** Fetch a node-tree view (period/dist) — same envelope, rendered by the generic NodeView. */
 export function fetchView(view: string, search: string): Promise<ViewResponse> {
-  return fetchJson<ViewResponse>(apiUrl(view, search));
+  return fetchJson<ViewResponse>(apiUrl(view, search)).then(({ payload }) => payload);
+}
+
+export function fetchDetail(
+  detail: DetailName,
+  search: string,
+): Promise<PromptResponse | SessionResponse> {
+  if (detail === "prompt") {
+    return fetchJson<Omit<PromptResponse, "csrf_token">>(apiUrl(detail, search)).then(
+      ({ payload, csrfToken }) => ({ ...payload, csrf_token: csrfToken }),
+    );
+  }
+  return fetchJson<Omit<SessionResponse, "csrf_token">>(apiUrl(detail, search)).then(
+    ({ payload, csrfToken }) => ({ ...payload, csrf_token: csrfToken }),
+  );
 }

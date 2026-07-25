@@ -98,6 +98,48 @@ def view_env(tmp_path, monkeypatch):
         time.tzset()
 
 
+def test_nonmessage_iteration_cost_uses_its_own_model_without_double_counting(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    ts = dt.datetime.fromisoformat("2026-07-20T12:00:00+00:00").timestamp()
+    conn.execute(
+        """INSERT INTO request
+           (request_id,session_id,lineage_id,prompt_id,ts,model,input_tok,output_tok,
+            cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES ('iteration-cost','s','s','p',?,'claude-fable-5',4,10,0,0,0,0,
+                   'transcript')""",
+        (ts,),
+    )
+    conn.executemany(
+        """INSERT INTO request_iteration
+           (request_id,seq,kind,model,input_tok,output_tok,cache_read_tok,
+            cache_w5m_tok,cache_w1h_tok)
+           VALUES ('iteration-cost',?,?,?,?,?,?,?,?)""",
+        [
+            (0, "message", None, 4, 10, 0, 0, 0),
+            (1, "advisor_message", "claude-opus-4-8", 100, 20, 0, 0, 0),
+        ],
+    )
+
+    top_level_cost = (4 * 10 + 10 * 50) / 1_000_000
+    advisor_cost = (100 * 5 + 20 * 25) / 1_000_000
+    request_cost = conn.execute(
+        "SELECT token_cost_usd,cost_usd FROM v_request_cost WHERE request_id='iteration-cost'"
+    ).fetchone()
+    assert request_cost["token_cost_usd"] == pytest.approx(top_level_cost + advisor_cost)
+    assert request_cost["cost_usd"] == pytest.approx(top_level_cost + advisor_cost)
+    assert request_cost["cost_usd"] != pytest.approx(2 * top_level_cost + advisor_cost)
+    assert conn.execute(
+        "SELECT cost_usd FROM v_prompt_cost WHERE prompt_id='p'"
+    ).fetchone()[0] == pytest.approx(top_level_cost + advisor_cost)
+    assert conn.execute("SELECT cost_usd FROM v_daily").fetchone()[0] == pytest.approx(
+        top_level_cost + advisor_cost
+    )
+    conn.close()
+
+
 def _generate(view_env):
     home, conn, _ = view_env
     today = FIXTURE_DAY

@@ -68,6 +68,7 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         ("cost_usd_sdk", "REAL"),
         ("end_ts", "REAL"),
         ("api_duration_ms", "REAL"),
+        ("cache_wunknown_tok", "INTEGER DEFAULT 0"),
     ):
         try:
             conn.execute(f"ALTER TABLE request ADD COLUMN {column} {kind}")
@@ -75,6 +76,13 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
             pass
     try:
         conn.execute("ALTER TABLE agent ADD COLUMN workflow_run_id TEXT")
+    except sqlite3.OperationalError:
+        pass
+    try:
+        conn.execute(
+            "ALTER TABLE permission_mode_event "
+            "ADD COLUMN ts_source TEXT NOT NULL DEFAULT 'observed'"
+        )
     except sqlite3.OperationalError:
         pass
     try:

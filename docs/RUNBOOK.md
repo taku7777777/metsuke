@@ -120,7 +120,7 @@ DBのコピーを使って検証する場合も同じ罠を踏むので、コピ
 ## 5. バックアップとリストア
 
 `~/.metsuke/traces/` は原本から再生成できるPII含有の導出物なのでバックアップ対象外。
-対象は archive / reports / proposals / handoffs / `config.env`。外部共有・Artifactへのアップロードは禁止。`--open` の file:// URLは
+対象は archive / reports / proposals / handoffs / official-cost / `config.env`。外部共有・Artifactへのアップロードは禁止。`--open` の file:// URLは
 ブラウザ履歴（同期を含む）に残る点に注意する。
 
 - 実体: `METSUKE_RESTIC_REPO`で明示したresticリポジトリのみ。

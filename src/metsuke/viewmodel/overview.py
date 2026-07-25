@@ -95,6 +95,8 @@ class OverviewModel:
 def _totals(values: dict) -> dict[str, float | int]:
     return {
         "cost": values["cost_usd"],
+        "cost_lo": values["cost_lo_usd"],
+        "cost_hi": values["cost_hi_usd"],
         "requests": values["request_count"],
         "prompts": values["prompt_count"],
         "sessions": values["session_count"],
@@ -219,14 +221,18 @@ def query(
               COALESCE(SUM(r.server_tool_usd),0) server_tool FROM current r
         )
         SELECT 'current_totals',json_object(
-          'cost_usd',{json_real_sql('cost_usd')},'request_count',request_count,
+          'cost_usd',{json_real_sql('cost_usd')},
+          'cost_lo_usd',{json_real_sql('cost_lo_usd')},
+          'cost_hi_usd',{json_real_sql('cost_hi_usd')},'request_count',request_count,
           'session_count',session_count,'project_count',project_count,
           'unknown_cost_request_count',unknown_cost_request_count,
           'prompt_count',prompt_count)
         FROM (SELECT {window_totals_sql()},{prompt_kpi_sql()} AS prompt_count FROM current r)
         UNION ALL
         SELECT 'previous_totals',json_object(
-          'cost_usd',{json_real_sql('cost_usd')},'request_count',request_count,
+          'cost_usd',{json_real_sql('cost_usd')},
+          'cost_lo_usd',{json_real_sql('cost_lo_usd')},
+          'cost_hi_usd',{json_real_sql('cost_hi_usd')},'request_count',request_count,
           'session_count',session_count,'project_count',project_count,
           'unknown_cost_request_count',unknown_cost_request_count,
           'prompt_count',prompt_count)
@@ -274,8 +280,12 @@ def query(
     grouped: dict[str, list[dict]] = {}
     for kind, payload in rows:
         grouped.setdefault(kind, []).append(json.loads(payload))
-    restore_json_reals(grouped["current_totals"], "cost_usd")
-    restore_json_reals(grouped["previous_totals"], "cost_usd")
+    restore_json_reals(
+        grouped["current_totals"], "cost_usd", "cost_lo_usd", "cost_hi_usd"
+    )
+    restore_json_reals(
+        grouped["previous_totals"], "cost_usd", "cost_lo_usd", "cost_hi_usd"
+    )
     restore_json_reals(
         grouped["parts"],
         "input",
@@ -301,7 +311,15 @@ def query(
     }
     for key in ("cost", "prompts", "requests", "sessions", "projects"):
         value = current_totals[key]
-        shown = Money.from_raw(float(value)).display if key == "cost" else f"{value:,}"
+        if key == "cost":
+            shown = Money.from_raw(float(value)).display
+            if current_totals["cost_hi"] > value:
+                shown += (
+                    f"（TTL不明込み {Money.from_raw(float(current_totals['cost_lo'])).display}"
+                    f"–{Money.from_raw(float(current_totals['cost_hi'])).display}）"
+                )
+        else:
+            shown = f"{value:,}"
         kpis.append(Kpi(labels[key], value, shown, _comparison(value, previous_totals[key])))
 
     parts = grouped["parts"][0]

@@ -139,7 +139,9 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
             SELECT * FROM project_agg r{project_order}
         )
         SELECT 'totals',json_object(
-          'cost_usd',{json_real_sql('cost_usd')},'request_count',request_count,
+          'cost_usd',{json_real_sql('cost_usd')},
+          'cost_lo_usd',{json_real_sql('cost_lo_usd')},
+          'cost_hi_usd',{json_real_sql('cost_hi_usd')},'request_count',request_count,
           'session_count',session_count,'project_count',project_count,
           'unknown_cost_request_count',unknown_cost_request_count)
         FROM (SELECT {window_totals_sql()} FROM scoped r)
@@ -179,7 +181,7 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
     grouped: dict[str, list[dict]] = {}
     for kind, payload in rows:
         grouped.setdefault(kind, []).append(json.loads(payload))
-    restore_json_reals(grouped["totals"], "cost_usd")
+    restore_json_reals(grouped["totals"], "cost_usd", "cost_lo_usd", "cost_hi_usd")
     restore_json_reals(
         grouped.get("prompt", []),
         "ts",
@@ -445,8 +447,15 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
             cls="dim",
         ),
     )
+    cost_label = str(ui.money(totals.cost_usd))
+    if totals.cost_hi_usd > totals.cost_usd:
+        cost_label += (
+            f"（TTL不明込み {ui.money(totals.cost_lo_usd)}"
+            f"–{ui.money(totals.cost_hi_usd)}）"
+        )
     total_html = ui.plain(
-        f"{ui.money(totals.cost_usd)} · {totals.request_count:,} requests · {totals.session_count} sessions · {totals.project_count} projects"
+        f"{cost_label} · {totals.request_count:,} requests · "
+        f"{totals.session_count} sessions · {totals.project_count} projects"
     )
     if totals.unknown_cost_request_count:
         total_html = ui.join(

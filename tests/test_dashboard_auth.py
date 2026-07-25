@@ -4,7 +4,6 @@ import ast
 import base64
 import datetime as dt
 import http.client
-import inspect
 import json
 import stat
 import threading
@@ -16,7 +15,7 @@ import pytest
 
 from conftest import assert_csp_safe
 from metsuke import ledger, trace_html
-from metsuke.dashboard import auth, server, usage
+from metsuke.dashboard import auth, server
 
 AUTH_SESSION_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 AUTH_PROMPT_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
@@ -167,13 +166,7 @@ def _authenticated_dashboard(
 ) -> tuple[str, str, str]:
     nonce, cookie, _ = _bootstrap(dashboard)
     status, _, response_headers = _request(
-        dashboard.port, "/v1/dashboard", headers={"Cookie": cookie}
-    )
-    assert status == 303
-    status, _, response_headers = _request(
-        dashboard.port,
-        _headers(response_headers)["Location"],
-        headers={"Cookie": cookie},
+        dashboard.port, "/dashboard", headers={"Cookie": cookie}
     )
     assert status == 200
     csrf = _headers(response_headers)["X-CSRF-Token"]
@@ -203,13 +196,9 @@ def test_cookie_missing_is_401_and_valid_cookie_is_200(auth_server):
     assert "Metsuke.appから開き直してください".encode() in body
 
     _, cookie, _ = _authenticated_dashboard(dashboard)
-    status, _, headers = _request(dashboard.port, "/v1/dashboard", headers={"Cookie": cookie})
-    assert status == 303
-    status, body, _ = _request(
-        dashboard.port, _headers(headers)["Location"], headers={"Cookie": cookie}
-    )
+    status, body, _ = _request(dashboard.port, "/dashboard", headers={"Cookie": cookie})
     assert status == 200
-    assert b"metsuke dashboard" in body
+    assert b'<div id="app"></div>' in body
 
 
 def test_detail_routes_require_cookie_while_traversal_is_safe_404(auth_server):
@@ -220,28 +209,28 @@ def test_detail_routes_require_cookie_while_traversal_is_safe_404(auth_server):
     assert "dashboardへ戻る".encode() in body
 
     _, cookie, _ = _authenticated_dashboard(dashboard)
-    status, body, _ = _request(
+    status, _, headers = _request(
         dashboard.port,
         f"/prompts/{AUTH_PROMPT_ID}",
         headers={"Cookie": cookie},
     )
-    assert status == 200
-    assert "prompt詳細".encode() in body
-    status, body, _ = _request(
+    assert status == 303
+    assert _headers(headers)["Location"] == f"/dashboard?view=prompt&id={AUTH_PROMPT_ID}"
+    status, _, headers = _request(
         dashboard.port,
         f"/sessions/{AUTH_SESSION_ID}",
         headers={"Cookie": cookie},
     )
-    assert status == 200
-    assert "session詳細".encode() in body
+    assert status == 303
+    assert _headers(headers)["Location"] == f"/dashboard?view=session&id={AUTH_SESSION_ID}"
 
 
 def test_expired_cookie_is_rejected_while_unexpired_cookie_passes(auth_server):
     dashboard, clock, _, _ = auth_server
     _, cookie, _ = _authenticated_dashboard(dashboard)
-    assert _request(dashboard.port, "/v1/dashboard", headers={"Cookie": cookie})[0] == 303
+    assert _request(dashboard.port, "/dashboard", headers={"Cookie": cookie})[0] == 200
     clock.value += auth.COOKIE_TTL_SECONDS + 1
-    status, body, _ = _request(dashboard.port, "/v1/dashboard", headers={"Cookie": cookie})
+    status, body, _ = _request(dashboard.port, "/dashboard", headers={"Cookie": cookie})
     assert status == 401
     assert _cookie_token(cookie).encode() not in body
 
@@ -251,8 +240,8 @@ def test_tampered_cookie_is_rejected_while_original_passes(auth_server):
     _, cookie, _ = _authenticated_dashboard(dashboard)
     name, token = cookie.split("=", 1)
     tampered = f"{name}={_tamper_signature(token)}"
-    assert _request(dashboard.port, "/v1/dashboard", headers={"Cookie": tampered})[0] == 401
-    assert _request(dashboard.port, "/v1/dashboard", headers={"Cookie": cookie})[0] == 303
+    assert _request(dashboard.port, "/dashboard", headers={"Cookie": tampered})[0] == 401
+    assert _request(dashboard.port, "/dashboard", headers={"Cookie": cookie})[0] == 200
 
 
 def test_cookie_from_another_install_is_rejected(auth_server):
@@ -266,7 +255,7 @@ def test_cookie_from_another_install_is_rejected(auth_server):
     assert (
         _request(
             dashboard.port,
-            "/v1/dashboard",
+            "/dashboard",
             headers={"Cookie": f"{auth.COOKIE_NAME}={foreign}"},
         )[0]
         == 401
@@ -275,10 +264,10 @@ def test_cookie_from_another_install_is_rejected(auth_server):
     assert (
         _request(
             dashboard.port,
-            "/v1/dashboard",
+            "/dashboard",
             headers={"Cookie": f"{auth.COOKIE_NAME}={valid}"},
         )[0]
-        == 303
+        == 200
     )
 
 
@@ -362,7 +351,7 @@ def test_nonce_binds_instance_but_cookie_survives_server_restart(tmp_path, monke
         assert second.instance_state.server_instance_id != old_instance
         assert secret_path.read_bytes() == secret_before
         assert _request(second.port, f"/bootstrap?nonce={old_nonce}")[0] == 401
-        assert _request(second.port, "/v1/dashboard", headers={"Cookie": cookie})[0] == 303
+        assert _request(second.port, "/dashboard", headers={"Cookie": cookie})[0] == 200
     finally:
         second.shutdown()
         second_thread.join(timeout=3)
@@ -672,16 +661,6 @@ def test_authenticated_trace_post_runs_job_and_status_page_never_links_file(auth
     _, cookie, csrf = _authenticated_dashboard(dashboard)
     opened = []
 
-    detail_status, detail, _ = _request(
-        dashboard.port, f"/sessions/{AUTH_SESSION_ID}", headers={"Cookie": cookie}
-    )
-    assert detail_status == 200
-    assert b'<form method="post" action="/trace-jobs">' in detail
-    assert f'name="csrf_token" value="{csrf}"'.encode() in detail
-    # Detail pages share _shell: only the served, deferred /dashboard.js, no inline
-    # script body and no inline handler.
-    assert_csp_safe(detail, context="session detail")
-
     def generate(session_id, conn):
         assert session_id == AUTH_SESSION_ID
         assert conn.execute("PRAGMA query_only").fetchone()[0] == 1
@@ -791,7 +770,7 @@ def test_every_non_trace_response_keeps_the_default_content_security_policy(auth
     authenticated = {"Cookie": cookie}
     probes = (
         ("/healthz", {}),
-        ("/dashboard.css", {}),
+        ("/v2/app.css", {}),
         ("/dashboard", authenticated),
         ("/dashboard", {}),
         (f"/prompts/{AUTH_PROMPT_ID}", authenticated),
@@ -1070,67 +1049,6 @@ def test_auth_material_never_reaches_logs_or_state_files(auth_server, capsys, ca
                 assert value.encode() not in content
 
 
-def test_dashboard_usage_spool_is_success_only_and_structurally_pii_free(auth_server):
-    dashboard, _, _, _ = auth_server
-    assert tuple(inspect.signature(usage.record_view_opened).parameters) == (
-        "spool",
-        "view",
-        "duration_ms",
-        "launch_method",
-    )
-    _, cookie, _ = _bootstrap(dashboard)
-    spool = dashboard.usage_spool_path
-
-    redirect = _request(dashboard.port, "/v1/dashboard", headers={"Cookie": cookie})
-    assert redirect[0] == 303
-    rejected = _request(
-        dashboard.port,
-        "/v1/dashboard?view=not-a-view&from=2027-01-14&to=2027-01-14",
-        headers={"Cookie": cookie},
-    )
-    assert rejected[0] == 400
-    assert not list(spool.glob("*.ndjson"))
-
-    project_canary = "auth-fixture"
-    filter_canary = "from=2027-01-14"
-    path = (
-        "/v1/dashboard?view=overview&from=2027-01-14&to=2027-01-14"
-        f"&project={project_canary}"
-    )
-    status, body, _ = _request(dashboard.port, path, headers={"Cookie": cookie})
-    assert status == 200
-    assert b"auth fixture" in body
-
-    files = list(spool.glob("*.ndjson"))
-    assert len(files) == 1
-    raw = files[0].read_text()
-    envelope = json.loads(raw)
-    assert envelope["metsuke_event"] == "dashboard_view_opened"
-    assert set(envelope["payload"]) == {
-        "view",
-        "result",
-        "duration_ms",
-        "launch_method",
-        "trace_cache",
-    }
-    assert envelope["payload"] == {
-        "view": "overview",
-        "result": "success",
-        "duration_ms": envelope["payload"]["duration_ms"],
-        "launch_method": "dashboard_server",
-        "trace_cache": "not_applicable",
-    }
-    for forbidden in (
-        "auth fixture",
-        AUTH_PROMPT_ID,
-        AUTH_SESSION_ID,
-        project_canary,
-        filter_canary,
-        "2027-01-14",
-    ):
-        assert forbidden not in raw
-
-
 def test_cookie_attributes_and_secret_permissions(auth_server):
     dashboard, _, _, secret_path = auth_server
     _, cookie, response_headers = _bootstrap(dashboard)
@@ -1252,12 +1170,14 @@ def test_repeated_trace_click_on_one_connection_is_never_a_protocol_error(auth_s
     connection = _keepalive(dashboard.port)
     try:
         for _round in range(2):
-            status, detail, _ = _exchange(
+            status, _, response_headers = _exchange(
                 connection, "GET", f"/prompts/{AUTH_PROMPT_ID}", headers={"Cookie": cookie}
             )
             observed.append(status)
-            assert status == 200
-            assert "prompt詳細".encode() in detail
+            assert status == 303
+            assert response_headers["Location"] == (
+                f"/dashboard?view=prompt&id={AUTH_PROMPT_ID}"
+            )
 
             status, _, response_headers = _exchange(
                 connection, "POST", "/trace-jobs", headers=form_headers, body=post_body
@@ -1366,11 +1286,13 @@ def test_early_return_paths_leave_the_connection_parseable(auth_server, case, ex
         assert status == expected
         # The next request on the same connection must be parsed as a request, not
         # as the leftover bytes of the previous body.
-        status, detail, _ = _exchange(
+        status, _, response_headers = _exchange(
             connection, "GET", f"/prompts/{AUTH_PROMPT_ID}", headers={"Cookie": cookie}
         )
-        assert status == 200
-        assert "prompt詳細".encode() in detail
+        assert status == 303
+        assert response_headers["Location"] == (
+            f"/dashboard?view=prompt&id={AUTH_PROMPT_ID}"
+        )
     finally:
         connection.close()
 

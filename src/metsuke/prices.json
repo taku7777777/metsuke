@@ -1,7 +1,7 @@
 {
   "_comment": "Price SSOT (SCD2). Token prices are USD per 1M tokens; server tool prices are USD per observed unit. Model IDs are matched after stripping -YYYYMMDD date suffixes.",
-  "version": "2026-07-20",
-  "checked_at": "2026-07-21",
+  "version": "2026-07-25",
+  "checked_at": "2026-07-25",
   "source_url": "https://platform.claude.com/docs/en/about-claude/pricing",
   "defaults": {
     "cache_read_x": 0.1,
@@ -14,6 +14,7 @@
   "models": [
     {"model": "claude-fable-5",   "valid_from": "2026-01-01", "in_usd": 10.0, "out_usd": 50.0, "geo_us_x": 1.1},
     {"model": "claude-mythos-5",  "valid_from": "2026-01-01", "in_usd": 10.0, "out_usd": 50.0, "geo_us_x": 1.1},
+    {"model": "claude-opus-5",    "valid_from": "2026-01-01", "in_usd": 5.0, "out_usd": 25.0, "fast_x": 2.0, "geo_us_x": 1.1},
     {"model": "claude-opus-4-8",  "valid_from": "2025-01-01", "in_usd": 5.0, "out_usd": 25.0, "fast_x": 2.0, "geo_us_x": 1.1},
     {"model": "claude-opus-4-7",  "valid_from": "2025-01-01", "valid_to": "2026-07-24", "in_usd": 5.0, "out_usd": 25.0, "fast_x": 6.0, "geo_us_x": 1.1},
     {"model": "claude-opus-4-7",  "valid_from": "2026-07-24", "in_usd": 5.0, "out_usd": 25.0, "geo_us_x": 1.1},

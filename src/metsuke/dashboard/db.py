@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import sqlite3
 import stat
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 BUSY_TIMEOUT_MS = 250
+
+
+@dataclass(frozen=True)
+class Freshness:
+    """Request-local ledger freshness shared by APIs and server-rendered errors."""
+
+    last_ingest: float | None
+    age_seconds: float | None
+    stale: bool
 
 
 class DashboardDatabaseError(RuntimeError):

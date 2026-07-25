@@ -1,14 +1,16 @@
 // Outlier tables (high-cost prompts / sessions). Each row carries a cost magnitude bar
 // (SVG geometry, no inline width style), a cumulative-share %, project, req/context/duration,
 // a truncated prompt/session head with the full text on hover, and a REAL drill link to the
-// v1 detail page (/prompts/<id>, /sessions/<id>). Clicking a sortable header re-sorts the
+// in-app v2 detail screen. Clicking a sortable header re-sorts the
 // rows instantly, client-side, by each cell's raw orderable key — the displayed text is
 // never parsed. Rank and cumulative % are fixed attributes computed in the server's cost
 // order, so they stay meaningful after a client re-sort.
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import type { RankedPrompt, RankedSession } from "../types";
+import type { RequestMeta } from "../types";
 import { duration, ratio, truncate } from "../format";
+import { detailQuery } from "../url";
 
 type SortDir = "asc" | "desc";
 
@@ -164,7 +166,15 @@ function SortTable<T>({
   );
 }
 
-export function PromptsTable({ rows }: { rows: RankedPrompt[] }) {
+export function PromptsTable({
+  rows,
+  request,
+  onNavigate,
+}: {
+  rows: RankedPrompt[];
+  request: RequestMeta;
+  onNavigate: (query: string) => void;
+}) {
   const maximum = rows.reduce((m, r) => Math.max(m, r.amount.raw ?? 0), 0);
   const cost = (r: RankedPrompt): number => r.amount.raw ?? 0;
   const cumulativeOf = new Map(augment(rows, cost).map((x) => [x.row, x.cumulative]));
@@ -209,8 +219,17 @@ export function PromptsTable({ rows }: { rows: RankedPrompt[] }) {
       sortable: false,
       render: (r) => {
         const text = r.text ?? "—";
+        const query = detailQuery("prompt", r.prompt_id, request);
         return (
-          <a class="head-link" href={`/prompts/${encodeURIComponent(r.prompt_id)}`} title={text}>
+          <a
+            class="head-link"
+            href={`?${query}`}
+            title={text}
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate(query);
+            }}
+          >
             {truncate(text, 64)}
           </a>
         );
@@ -228,7 +247,15 @@ export function PromptsTable({ rows }: { rows: RankedPrompt[] }) {
   );
 }
 
-export function SessionsTable({ rows }: { rows: RankedSession[] }) {
+export function SessionsTable({
+  rows,
+  request,
+  onNavigate,
+}: {
+  rows: RankedSession[];
+  request: RequestMeta;
+  onNavigate: (query: string) => void;
+}) {
   const maximum = rows.reduce((m, r) => Math.max(m, r.amount.raw ?? 0), 0);
   const cost = (r: RankedSession): number => r.amount.raw ?? 0;
   const cumulativeOf = new Map(augment(rows, cost).map((x) => [x.row, x.cumulative]));
@@ -257,11 +284,22 @@ export function SessionsTable({ rows }: { rows: RankedSession[] }) {
       label: "session",
       cls: "head",
       sortable: false,
-      render: (r) => (
-        <a class="head-link" href={`/sessions/${encodeURIComponent(r.session_id)}`} title={r.session_id}>
-          {r.session_id.slice(0, 8)}
-        </a>
-      ),
+      render: (r) => {
+        const query = detailQuery("session", r.session_id, request);
+        return (
+          <a
+            class="head-link"
+            href={`?${query}`}
+            title={r.session_id}
+            onClick={(event) => {
+              event.preventDefault();
+              onNavigate(query);
+            }}
+          >
+            {r.session_id.slice(0, 8)}
+          </a>
+        );
+      },
     },
     {
       label: "prompt",

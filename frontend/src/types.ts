@@ -82,6 +82,7 @@ export interface OverviewModel {
 
 export interface RequestMeta {
   view: string;
+  id?: string;
   preset: string;
   from: string;
   to: string;
@@ -152,3 +153,61 @@ export interface ViewResponse {
   freshness: Freshness;
   model: NodeViewModel;
 }
+
+export interface PromptRequest {
+  request_id: string;
+  ts: number;
+  model: string | null;
+  agent_id: string | null;
+  input_tok: number | null;
+  cache_read_tok: number | null;
+  cache_w5m_tok: number | null;
+  cache_w1h_tok: number | null;
+  output_tok: number | null;
+  interrupted: boolean;
+  tool_count: number;
+  amount: Money;
+}
+
+export interface PromptModel {
+  prompt_id: string;
+  session_id: string;
+  text: string | null;
+  timezone: string;
+  amount: Money;
+  unknown_cost_request_count: number;
+  dominant: { term: string; share_pct: number };
+  requests: PromptRequest[];
+}
+
+export interface SessionPrompt {
+  prompt_id: string;
+  ts: number;
+  text: string | null;
+  request_count: number;
+  amount: Money;
+  unknown_cost_request_count: number;
+}
+
+export interface SessionModel {
+  session_id: string;
+  project: string | null;
+  first_ts: number;
+  last_ts: number;
+  timezone: string;
+  request_count: number;
+  amount: Money;
+  unknown_cost_request_count: number;
+  models: Array<[string, number]>;
+  prompts: SessionPrompt[];
+}
+
+interface DetailEnvelope<T> {
+  request: RequestMeta;
+  freshness: Freshness;
+  model: T;
+  csrf_token: string | null;
+}
+
+export type PromptResponse = DetailEnvelope<PromptModel>;
+export type SessionResponse = DetailEnvelope<SessionModel>;

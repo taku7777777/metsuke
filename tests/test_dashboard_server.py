@@ -118,28 +118,12 @@ def test_security_headers_are_present_and_cors_is_absent(running_server):
     )
     assert not any(name.lower().startswith("access-control-") for name in headers)
 
-    status, stylesheet, style_headers = _request(dashboard.port, "/dashboard.css")
+    status, stylesheet, style_headers = _request(dashboard.port, "/v2/app.css")
     assert status == 200
     assert b"focus-visible" in stylesheet
     assert b"prefers-reduced-motion" in stylesheet
     assert style_headers["Content-Type"] == "text/css; charset=utf-8"
     assert not any(name.lower().startswith("access-control-") for name in style_headers)
-
-
-def test_dashboard_js_is_served_unauthenticated_as_javascript(running_server):
-    """The progressive-enhancement script is served exactly like the stylesheet:
-
-    no cookie required (it carries no ledger data) and a JavaScript content type.
-    """
-
-    dashboard, _ = running_server
-    status, body, headers = _request(dashboard.port, "/dashboard.js")
-    assert status == 200
-    assert headers["Content-Type"] == "text/javascript; charset=utf-8"
-    # It attaches behaviour with addEventListener after DOM ready — never inline.
-    assert b"addEventListener" in body
-    assert b"th[data-sortable]" in body and b"[data-series]" in body
-    assert not any(name.lower().startswith("access-control-") for name in headers)
 
 
 def test_port_conflict_fails_without_contacting_other_listener(tmp_path):

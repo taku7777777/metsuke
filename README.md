@@ -99,7 +99,7 @@ metsuke dashboard serve --open
 | CLIリファレンス | [docs/cli/commands.md](docs/cli/commands.md) |
 | 日々の運用と障害対応 | [docs/RUNBOOK.md](docs/RUNBOOK.md) |
 | 単価表の更新 | [docs/PRICES.md](docs/PRICES.md) |
-| dashboardの設計 | [docs/08-dashboard.md](docs/08-dashboard.md) |
+| dashboardの設計 | [docs/08-dashboard.md](docs/08-dashboard.md)（主入口の変更は[ADR 0012](docs/adr/0012-dashboard-client-rendered.md)） |
 | 主要な設計判断の記録 | [docs/adr/](docs/adr/) |
 
 ## 設計の要旨

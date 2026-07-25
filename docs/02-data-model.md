@@ -13,7 +13,8 @@
 | **statusline stdin JSON** | `cost.total_cost_usd`（クライアント推計）・`context_window.used_percentage` / `total_input_tokens` 等（公式）・`version` | context水位の時系列＋**第2コスト推定器**。version併記で context_window フィールドのバージョン間安定性を追跡 |
 | **OTelタップ**（api_request イベント） | 公式の `session.id` / `event.sequence` / `prompt.id` とClaude属性から、`query_source`（背景機能: away_summary等）・`effort`・SDK `cost_usd` を取得。collector入口でprompt/tool詳細属性を削除 | 背景機能コスト・effort・リモートagent |
 | **git** | post-commit hook → spool（コミット・変更行数を時刻とcwdで記録）。revert検出は「revertコミット＋同一ファイルの再修正」ヒューリスティック | 成果（outcome）と counter-metrics の分子 |
-| **手入力** | console.anthropic.com の月次実請求（`metsuke invoice`） | 校正の最終アンカー（**請求額を確定できない契約形態では利用不可** — [Q1](06-open-questions.md)） |
+| **Anthropic Cost API** | Claude Code workspaceを指定し、日次のtokens / web_search / code_execution実額（USD cents）を取得。Admin keyは環境変数だけから読み、レスポンスをimmutable snapshotとして保存 | tokens＋web_searchのUTC日次突合。code_executionは保存するが現行の残差対象外 |
+| **手入力** | console.anthropic.com の月次実請求（`metsuke invoice`） | Cost APIを利用できない場合の月次アンカー |
 | **単価表** | 公式pricing文書を出典URL・確認日つきSCD2で同梱。モデル/期間別のFast係数と `server_tool_use` 単価を別行管理し、UTCの日付で解決。`metsuke prices` で適用値を表示（更新手順は[PRICES.md](PRICES.md)） | API単価換算の利用量導出（定額購読の請求/上限ではない） |
 
 ## 2. 取込規則（正確さの生命線 — golden fixtureでテスト固定）
@@ -22,8 +23,11 @@
    **同一 `message.id`/`requestId` が同一 usage を複製保持**する（実運用サンプルでは大半が複数レコード）。
    `requestId`（無ければ `message.id`）単位で1行に正規化する。
 2. **分岐（リトライ/rewind）**: parentUuid ツリーは分岐する。課金実績としては**全枝を保持**し、
-   `ai-title` / `last-prompt` / `mode` / `permission-mode` / `attachment` / file-history系は
-   非課金メタデータとして台帳化せず、archive原本だけに保持する。未知の新形式は隔離する。
+   `ai-title` / `last-prompt` / `mode` / `attachment` / file-history系、および
+   `started` / `result`は非課金メタデータとして台帳化せず、archive原本だけに保持する。
+   `agent-name` / `custom-title`も意図的に未取り込みとし、ラベリングへの活用は将来検討する。
+   `permission-mode`だけはAuto有効区間の分析に必要なため
+   `permission_mode_event`へ保存する。未知の新形式は隔離する。
 3. **サブエージェント連結**: `subagents/agent-*.jsonl` を `agentId` で個体登録し、
    `meta.json.toolUseId` → 親 Task tool_use で親子リンク。親側 `toolUseResult.usage` は照合用に保持。
 4. **除外・隔離**: `<synthetic>`/usage全ゼロ行は除外フラグ付き保持。未知レコード型は quarantine 表へ
@@ -69,6 +73,7 @@ prompt(prompt_id PK, session_id, ts, text /*全文*/, interrupted_message_id, ta
 tool_call(tool_use_id PK, request_id, name, ts, is_error, result_bytes)   -- 本文は保存しない
 agent(agent_id PK, session_id, agent_type, parent_tool_use_id, spawn_depth, resolved_model)
 session(session_id PK, project, slug, git_branch, version, started, ended)
+permission_mode_event(session_id, ts, mode, raw_path, PK(session_id,ts,mode))
 hook_event(ts, kind, session_id, prompt_id, payload_json)  -- 待機時間・compaction時刻・context水位
 otel_event(ts, request_id?, query_source, effort, cost_usd_sdk, raw_json)  -- タップ由来
 -- 人間とAIの判断（spool経由・rebuildを生き残る）
@@ -89,6 +94,9 @@ price(model, valid_from, valid_to, in_usd, out_usd, cache_read_x, cache_w5m_x, c
       batch_x, fast_x, geo_us_x, source_url)     -- SCD2。gitのprices.jsonが原本
 price_server_tool(tool, valid_from, valid_to, usd_per_unit, source_url)
 invoice(month PK, billed_usd, note)
+official_cost_daily(starting_at, ending_at, workspace_id, cost_type, description,
+                    model, token_type, context_window, inference_geo, service_tier,
+                    amount_usd, observed_at)
 -- 運用
 quarantine(ts, src, reason, raw)
 ingest_log(ts, manifest_pos, segments, records, quarantined, parser_version)
@@ -104,7 +112,10 @@ ingest_log(ts, manifest_pos, segments, records, quarantined, parser_version)
 | `v_pace` | 本日累積 vs 同曜日直近3週の同時刻中央値・着地予測。**ベースライン欠損時は「参考値なし」表示**（ゼロ除算やゴミ値を出さない）。日次境界は**ローカルタイム**（METRICS.md で確定・請求突合時のみUTC換算） |
 | `v_task_efficiency` | work_task単位のprompt/request/agent費、経過、outcome、quality、rework。異なるcategoryを単純比較しない |
 | `v_context_overhead` | **固定オーバーヘッド組成**: セッション初回リクエストの cache_creation からシステムプロンプト＋ツール定義＋CLAUDE.md/メモリ規模を推定し推移を追う（「使わないMCPを外す」=全セッションに効く最安レバーの計測） |
-| `v_unaccounted` | 未計上推計。中断は「入力側 = 直近cache_read×0.1x＋新規分×書込単価、出力側 = 不明（下限0）」の**下限推計**として計上（過大推計の混入禁止） |
+| `v_request_permission_mode` / `v_permission_mode_daily` | 各request時点の直近permission-modeをas-of join。Auto期間の**見えているrequest費**でありclassifier費そのものではない |
+| `v_cost_reconciliation_daily` | Cost APIのtokens＋web_search実額 − 同じUTC日のmetsuke同費目。正の値は未説明残差。code_executionと外部MCP料金は除外 |
+| `v_unaccounted` | 完全欠落中断の入力側下限に、同一モデルの出力p50/p90を別列で付ける。推定値は`v_daily`へ足さない |
+| `v_api_error_exposure` | API errorを同一sessionの成功request費p50/p90でレンジ化。下限0で、請求されたとの断定ではない |
 | `v_health` | 鮮度（ソース別）・取込ゼロ・quarantine件数・第2推定器乖離・未知モデル・**ラベルカバレッジ**（task_label未付与率・outcome欠落率）・orphan agent |
 | `v_counter` | 過剰最適化の検知: 同一タスクの再試行率・revert率・上位モデル差し戻し率 |
 

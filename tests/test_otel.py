@@ -207,12 +207,18 @@ def _ordered_result(base, monkeypatch, order):
     assert row["source"] == "transcript"
     assert (row["input_tok"], row["output_tok"], row["cache_read_tok"]) == (11, 13, 17)
     assert (row["cache_w5m_tok"], row["cache_w1h_tok"]) == (19, 23)
+    assert row["cache_wunknown_tok"] == 0
     assert row["query_source"] == "away_summary" and row["effort"] == "high"
     assert row["cost_usd_sdk"] == 0.123
     assert row["api_duration_ms"] == 42.5 and row["end_ts"] == now
     cost = conn.execute("SELECT SUM(cost_usd) FROM v_daily").fetchone()[0]
-    one = conn.execute("SELECT cost_usd FROM v_request_cost WHERE request_id='req_same'").fetchone()[0]
-    assert cost == pytest.approx(one)
+    one = conn.execute(
+        """SELECT cost_usd,cost_lo_usd,cost_hi_usd
+           FROM v_request_cost WHERE request_id='req_same'"""
+    ).fetchone()
+    assert cost == pytest.approx(one["cost_usd"])
+    assert one["cost_lo_usd"] == pytest.approx(one["cost_usd"])
+    assert one["cost_hi_usd"] == pytest.approx(one["cost_usd"])
     expected = tuple(row)
     conn.close()
     ingest.rebuild()
@@ -244,11 +250,96 @@ def test_otel_only_billing_background_and_health(env):
     request = conn.execute("SELECT * FROM request WHERE request_id='req_background'").fetchone()
     assert request["source"] == "otel" and request["cache_w5m_tok"] == 0
     assert request["end_ts"] == now and request["api_duration_ms"] == 42.5
-    assert request["cache_w1h_tok"] == 400
-    assert conn.execute("SELECT cost_usd FROM v_daily").fetchone()[0] > 0
+    assert request["cache_w1h_tok"] == 0
+    assert request["cache_wunknown_tok"] == 400
+    cost = conn.execute(
+        """SELECT token_cost_usd,cache_write_usd,unknown_ttl_lo_usd,
+                  unknown_ttl_hi_usd,cost_usd,cost_lo_usd,cost_hi_usd
+           FROM v_request_cost WHERE request_id='req_background'"""
+    ).fetchone()
+    confirmed = (100 * 2 + 300 * 2 * 0.1 + 200 * 10) / 1_000_000
+    unknown_lo = 400 * 2 * 1.25 / 1_000_000
+    unknown_hi = 400 * 2 * 2.0 / 1_000_000
+    assert cost["token_cost_usd"] == pytest.approx(confirmed)
+    assert cost["cache_write_usd"] == 0
+    assert cost["unknown_ttl_lo_usd"] == pytest.approx(unknown_lo)
+    assert cost["unknown_ttl_hi_usd"] == pytest.approx(unknown_hi)
+    assert cost["cost_usd"] == pytest.approx(confirmed)
+    assert cost["cost_lo_usd"] == pytest.approx(confirmed + unknown_lo)
+    assert cost["cost_hi_usd"] == pytest.approx(confirmed + unknown_hi)
+    daily = conn.execute(
+        """SELECT cost_usd,cost_lo_usd,cost_hi_usd,cache_creation_tok,
+                  cache_creation_unknown_ttl_tok FROM v_daily"""
+    ).fetchone()
+    assert tuple(daily) == pytest.approx(
+        (confirmed, confirmed + unknown_lo, confirmed + unknown_hi, 0, 400)
+    )
     background = conn.execute("SELECT * FROM v_background").fetchone()
     assert background["query_source"] == "away_summary" and background["n"] == 1
     assert conn.execute("SELECT status FROM v_health WHERE check_name='otel_freshness'").fetchone()[0] == "ok"
+    ttl_health = conn.execute(
+        """SELECT status,value,detail FROM v_health
+           WHERE check_name='otel_unknown_cache_ttl'"""
+    ).fetchone()
+    assert ttl_health["status"] == "warn" and ttl_health["value"] == "1"
+    assert "400 tokens" in ttl_health["detail"]
+    # Existing ledgers converge without waiting for a full rebuild.
+    conn.execute(
+        """UPDATE request SET cache_w1h_tok=400,cache_wunknown_tok=0
+           WHERE request_id='req_background'"""
+    )
+    ingest.run(conn)
+    assert tuple(conn.execute(
+        """SELECT cache_w5m_tok,cache_w1h_tok,cache_wunknown_tok
+           FROM request WHERE request_id='req_background'"""
+    ).fetchone()) == (0, 0, 400)
+    conn.close()
+
+
+def test_otel_only_web_search_adds_one_direct_search_charge(env):
+    home, source = env
+    now = time.time()
+    record = _record("api_request", now, "req-search")
+    for attribute in record["attributes"]:
+        if attribute["key"] == "query_source":
+            attribute["value"]["stringValue"] = "web_search_tool"
+    _write_otel(home, "web-search.json", [record])
+    archiver.run(source)
+    conn = ledger.connect()
+    ingest.run(conn)
+    request = conn.execute(
+        "SELECT server_tool_use FROM request WHERE request_id='req-search'"
+    ).fetchone()
+    assert json.loads(request["server_tool_use"]) == {"web_search_requests": 1}
+    cost = conn.execute(
+        """SELECT token_cost_usd,server_tool_usd,cost_usd
+           FROM v_request_cost WHERE request_id='req-search'"""
+    ).fetchone()
+    assert cost["server_tool_usd"] == pytest.approx(0.01)
+    assert cost["cost_usd"] == pytest.approx(cost["token_cost_usd"] + 0.01)
+    conn.close()
+
+
+def test_otel_web_search_fills_missing_transcript_server_usage(env):
+    home, source = env
+    now = time.time()
+    _write_transcript(source, now)
+    record = _record("api_request", now + 1, "req_same")
+    for attribute in record["attributes"]:
+        if attribute["key"] == "query_source":
+            attribute["value"]["stringValue"] = "web_search_tool"
+    _write_otel(home, "matched-web-search.json", [record])
+    archiver.run(source)
+    conn = ledger.connect()
+    ingest.run(conn)
+    request = conn.execute(
+        "SELECT source,server_tool_use FROM request WHERE request_id='req_same'"
+    ).fetchone()
+    assert request["source"] == "transcript"
+    assert json.loads(request["server_tool_use"]) == {"web_search_requests": 1}
+    assert conn.execute(
+        "SELECT server_tool_usd FROM v_request_cost WHERE request_id='req_same'"
+    ).fetchone()[0] == pytest.approx(0.01)
     conn.close()
 
 
@@ -268,7 +359,7 @@ def test_otel_request_migration_idempotent(tmp_path, monkeypatch):
     old.close()
     conn = ledger.connect(path)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(request)")}
-    assert {"query_source", "effort", "cost_usd_sdk"} <= columns
+    assert {"query_source", "effort", "cost_usd_sdk", "cache_wunknown_tok"} <= columns
     conn.close()
     again = ledger.connect(path)
     assert {row[1] for row in again.execute("PRAGMA table_info(request)")} == columns
