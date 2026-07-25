@@ -140,6 +140,26 @@ def test_report_command_does_not_hide_programming_error(tmp_path, monkeypatch):
         report.today()
 
 
+def test_today_notes_unknown_model_cost_excluded(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    now = time.time()
+    conn.execute(
+        """INSERT INTO request
+           (request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
+            cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES ('unknown','s','s',?,'future-model',1,1,0,0,0,0,'transcript')""",
+        (now,),
+    )
+    conn.commit()
+    conn.close()
+
+    assert report.today() == 0
+
+    output = capsys.readouterr().out
+    assert "未知モデル 1 requests のコストは合計に含まれていません" in output
+
+
 @pytest.fixture()
 def trace_env(tmp_path, monkeypatch):
     home = tmp_path / "home"

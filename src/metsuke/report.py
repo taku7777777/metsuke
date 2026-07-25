@@ -46,10 +46,12 @@ def dominant_term(rows) -> tuple[str, float]:
 
 
 def _cost_range_text(row) -> str:
-    confirmed = row["cost_usd"]
+    confirmed = row["cost_usd"] or 0
+    low = row["cost_lo_usd"] or confirmed
+    high = row["cost_hi_usd"] or confirmed
     text = f"${confirmed:.2f}"
-    if row["cost_hi_usd"] > confirmed:
-        text += f"（TTL不明込み ${row['cost_lo_usd']:.2f}–${row['cost_hi_usd']:.2f}）"
+    if high > confirmed:
+        text += f"（TTL不明込み ${low:.2f}–${high:.2f}）"
     return text
 
 
@@ -68,6 +70,12 @@ def today(as_json: bool = False) -> int:
         "WHERE date(ts,'unixepoch','localtime')=? GROUP BY model ORDER BY c DESC",
         (day,),
     ).fetchall()
+    unknown_cost_requests = conn.execute(
+        """SELECT COUNT(*) FROM v_request_cost
+           WHERE date(ts,'unixepoch','localtime')=?
+             AND cost_usd IS NULL AND is_synthetic=0""",
+        (day,),
+    ).fetchone()[0]
     top = conn.execute(
         "SELECT p.prompt_id, v.cost_usd, v.n_requests, substr(COALESCE(p.text,'(no text)'),1,60) t "
         "FROM v_prompt_cost v LEFT JOIN prompt p ON p.prompt_id=v.prompt_id "
@@ -98,6 +106,7 @@ def today(as_json: bool = False) -> int:
                     "day": day,
                     "total": dict(total) if total else None,
                     "by_model": [dict(r) for r in by_model],
+                    "unknown_cost_requests": unknown_cost_requests,
                     "top_prompts": [dict(r) for r in top],
                     "official_reconciliation_utc": [dict(r) for r in reconciliation],
                     "estimates_not_in_total": {
@@ -121,11 +130,16 @@ def today(as_json: bool = False) -> int:
         pass
     print(f"{day}  {_cost_range_text(total)}  ({total['n_requests']} requests){pace}")
     for r in by_model:
-        print(f"  {r['model'] or '?':24s} {r['n']:5d} req  ${r['c']:.2f}")
+        print(f"  {r['model'] or '?':24s} {r['n']:5d} req  ${(r['c'] or 0):.2f}")
+    if unknown_cost_requests:
+        print(
+            f"  注: 未知モデル {unknown_cost_requests} requests のコストは"
+            "合計に含まれていません"
+        )
     if top:
         print("  top prompts:")
         for r in top:
-            print(f"    ${r['cost_usd']:.2f}  {r['n_requests']:3d}req  {r['t']}")
+            print(f"    ${(r['cost_usd'] or 0):.2f}  {r['n_requests']:3d}req  {r['t']}")
     for row in reconciliation:
         official = row["official_token_usd"] + row["official_web_search_usd"]
         auto_share = (
@@ -464,5 +478,15 @@ def week() -> int:
     for r in conn.execute(
         "SELECT model,COUNT(*) n,SUM(cost_usd) c FROM v_request_cost WHERE ts>=strftime('%s','now','-6 days') GROUP BY model ORDER BY c DESC"
     ):
-        print(f"  {r['model'] or '?'}: ${r['c']:.2f} {r['n']}req")
+        print(f"  {r['model'] or '?'}: ${(r['c'] or 0):.2f} {r['n']}req")
+    unknown_cost_requests = conn.execute(
+        """SELECT COUNT(*) FROM v_request_cost
+           WHERE date(ts,'unixepoch','localtime')>=date('now','localtime','-6 days')
+             AND cost_usd IS NULL AND is_synthetic=0"""
+    ).fetchone()[0]
+    if unknown_cost_requests:
+        print(
+            f"注: 未知モデル {unknown_cost_requests} requests のコストは"
+            "合計に含まれていません"
+        )
     return 0

@@ -959,11 +959,16 @@ def _cost(args) -> int:
     if not ledger.db_path().exists():
         print("ledger not found", file=sys.stderr)
         return 1
-    workspace = args.workspace or config.value("METSUKE_ANTHROPIC_WORKSPACE_ID")
+    workspace_value = args.workspace or config.value("METSUKE_ANTHROPIC_WORKSPACE_ID")
+    try:
+        workspace = official_cost._workspace(workspace_value) if workspace_value else None
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     conn = ledger.connect_readonly()
     params: list[object] = [args.days]
     workspace_sql = ""
-    if workspace:
+    if workspace is not None:
         workspace_sql = " AND workspace_id=?"
         params.append(workspace)
     rows = conn.execute(

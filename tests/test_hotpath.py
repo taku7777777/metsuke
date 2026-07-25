@@ -42,6 +42,21 @@ def test_statusline_display_and_throttle(tmp_path):
     statusline_sample = next((tmp_path / "spool/hooks").glob("*.ndjson"))
     assert json.loads(statusline_sample.read_text())["payload"]["version"] == "2.1.3"
 
+    state["today"]["unknown_cost_requests"] = 2
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    unknown = subprocess.run(script, input=sample, text=True, env=env, capture_output=True)
+    assert "$37.2\x1b[31m●\x1b[0m/$150" in unknown.stdout
+
+    state["today"]["unknown_cost_requests"] = 0
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    zero = subprocess.run(script, input=sample, text=True, env=env, capture_output=True)
+    assert "●" not in zero.stdout
+
+    del state["today"]["unknown_cost_requests"]
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    absent = subprocess.run(script, input=sample, text=True, env=env, capture_output=True)
+    assert "●" not in absent.stdout
+
     state["today"]["budget_usd"] = None
     (tmp_path / "state.json").write_text(json.dumps(state))
     unconfigured = subprocess.run(script, input=sample, text=True, env=env, capture_output=True)

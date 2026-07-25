@@ -220,16 +220,20 @@ WITH ledger_daily AS (
     GROUP BY day_utc
 ), official_daily AS (
     SELECT
-        day_utc,
-        workspace_id,
-        SUM(CASE WHEN cost_type='tokens' THEN amount_usd ELSE 0 END) AS official_token_usd,
-        SUM(CASE WHEN cost_type='web_search' THEN amount_usd ELSE 0 END)
+        o.day_utc,
+        o.workspace_id,
+        SUM(CASE WHEN o.cost_type='tokens' THEN o.amount_usd ELSE 0 END)
+            AS official_token_usd,
+        SUM(CASE WHEN o.cost_type='web_search' THEN o.amount_usd ELSE 0 END)
             AS official_web_search_usd,
-        SUM(CASE WHEN cost_type='code_execution' THEN amount_usd ELSE 0 END)
+        SUM(CASE WHEN o.cost_type='code_execution' THEN o.amount_usd ELSE 0 END)
             AS official_code_execution_usd,
-        MAX(observed_at) AS observed_at
-    FROM v_official_cost_daily
-    GROUP BY day_utc,workspace_id
+        MAX(o.observed_at) AS observed_at
+    FROM v_official_cost_daily o
+    JOIN meta configured
+      ON configured.key='official_cost_workspace_id'
+     AND o.workspace_id=configured.value
+    GROUP BY o.day_utc,o.workspace_id
 ), mode_daily AS (
     SELECT
         day_utc,
@@ -381,17 +385,18 @@ SELECT date(l.ts,'unixepoch','localtime') AS day,
        strftime('%Y-%m',l.ts,'unixepoch') AS month_utc,
        COUNT(*) AS n_lost_interruptions,
        SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
-            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)) AS input_side_lower_usd,
+            + COALESCE(r.input_tok,0)*r.in_usd)*r.price_factor/1000000.0,0))
+           AS input_side_lower_usd,
        SUM(COALESCE(s.p50_output_tok*r.out_usd*r.price_factor/1000000.0,0))
            AS output_p50_estimate_usd,
        SUM(COALESCE(s.p90_output_tok*r.out_usd*r.price_factor/1000000.0,0))
            AS output_p90_estimate_usd,
        SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
-            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)
+            + COALESCE(r.input_tok,0)*r.in_usd)*r.price_factor/1000000.0,0)
             + COALESCE(s.p50_output_tok*r.out_usd*r.price_factor/1000000.0,0))
            AS estimated_total_usd,
        SUM(COALESCE((COALESCE(r.cache_read_tok,0)*r.in_usd*r.cache_read_x
-            + COALESCE(r.input_tok,0)*r.in_usd)/1000000.0,0)
+            + COALESCE(r.input_tok,0)*r.in_usd)*r.price_factor/1000000.0,0)
             + COALESCE(s.p90_output_tok*r.out_usd*r.price_factor/1000000.0,0))
            AS high_total_usd
 FROM lost l
@@ -548,6 +553,28 @@ WITH gaps AS (
            SUM(quality_score IS NOT NULL) AS quality
     FROM work_task
     WHERE ts_start>=CAST(strftime('%s','now') AS REAL)-28*86400
+), official_workspace AS (
+    SELECT
+        (SELECT value FROM meta WHERE key='official_cost_workspace_id') AS workspace_id,
+        CAST(COALESCE((
+            SELECT value FROM meta WHERE key='official_cost_snapshot_result_rows'
+        ),'0') AS INTEGER) AS snapshot_rows,
+        (
+            SELECT COUNT(*) FROM official_cost_daily
+            WHERE workspace_id=(
+                SELECT value FROM meta WHERE key='official_cost_workspace_id'
+            )
+        ) AS matching_rows,
+        COALESCE((
+            SELECT GROUP_CONCAT(
+                CASE WHEN j.value='' THEN 'default' ELSE CAST(j.value AS TEXT) END,
+                ', '
+            )
+            FROM json_each(COALESCE((
+                SELECT value FROM meta
+                WHERE key='official_cost_snapshot_workspaces'
+            ),'[]')) j
+        ),'none') AS observed_workspaces
 )
 SELECT 'ledger_freshness' AS check_name,
        CASE WHEN age<1800 THEN 'ok' WHEN age<7200 THEN 'warn' ELSE 'fail' END AS status,
@@ -609,6 +636,17 @@ UNION ALL
 SELECT 'unpriced_server_tools',CASE WHEN n=0 THEN 'ok' ELSE 'warn' END,CAST(n AS TEXT),
        COALESCE(tools,'none')
 FROM unpriced_server_tools
+UNION ALL
+SELECT 'official_cost_workspace',
+       CASE WHEN workspace_id IS NULL OR snapshot_rows=0 THEN 'skip'
+            WHEN matching_rows=0 THEN 'fail' ELSE 'ok' END,
+       CASE WHEN workspace_id IS NULL THEN 'not configured'
+            ELSE printf('%d/%d',matching_rows,snapshot_rows) END,
+       CASE WHEN workspace_id IS NULL THEN 'no Cost API workspace scope recorded'
+            ELSE 'configured workspace: '
+                 || CASE WHEN workspace_id='' THEN 'default' ELSE workspace_id END
+                 || '; snapshot workspaces: ' || observed_workspaces END
+FROM official_workspace
 UNION ALL
 SELECT 'task_outcome_coverage_28d',CASE WHEN n=0 THEN 'skip'
        WHEN 100.0*outcomes/n>=80 THEN 'ok' WHEN 100.0*outcomes/n>=40 THEN 'warn' ELSE 'fail' END,

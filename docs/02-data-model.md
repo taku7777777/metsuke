@@ -13,7 +13,7 @@
 | **statusline stdin JSON** | `cost.total_cost_usd`（クライアント推計）・`context_window.used_percentage` / `total_input_tokens` 等（公式）・`version` | context水位の時系列＋**第2コスト推定器**。version併記で context_window フィールドのバージョン間安定性を追跡 |
 | **OTelタップ**（api_request イベント） | 公式の `session.id` / `event.sequence` / `prompt.id` とClaude属性から、`query_source`（背景機能: away_summary等）・`effort`・SDK `cost_usd` を取得。collector入口でprompt/tool詳細属性を削除 | 背景機能コスト・effort・リモートagent |
 | **git** | post-commit hook → spool（コミット・変更行数を時刻とcwdで記録）。revert検出は「revertコミット＋同一ファイルの再修正」ヒューリスティック | 成果（outcome）と counter-metrics の分子 |
-| **Anthropic Cost API** | Claude Code workspaceを指定し、日次のtokens / web_search / code_execution実額（USD cents）を取得。Admin keyは環境変数だけから読み、レスポンスをimmutable snapshotとして保存 | tokens＋web_searchのUTC日次突合。code_executionは保存するが現行の残差対象外 |
+| **Anthropic Cost API** | 日次のtokens / web_search / code_execution実額（USD cents）を取得。Admin keyは環境変数だけから読み、全workspaceを含むレスポンスをimmutable snapshotとして無加工保存し、workspaceは取込時に絞る | tokens＋web_searchのUTC日次突合。code_executionは保存するが現行の残差対象外 |
 | **手入力** | console.anthropic.com の月次実請求（`metsuke invoice`） | Cost APIを利用できない場合の月次アンカー |
 | **単価表** | 公式pricing文書を出典URL・確認日つきSCD2で同梱。モデル/期間別のFast係数と `server_tool_use` 単価を別行管理し、UTCの日付で解決。`metsuke prices` で適用値を表示（更新手順は[PRICES.md](PRICES.md)） | API単価換算の利用量導出（定額購読の請求/上限ではない） |
 
@@ -58,24 +58,35 @@
 
 ## 3. 永続化スキーマ（ledger.db — 事実のみ・全て永久保持）
 
+**この節は概念モデル**（テーブルの全体像と役割）である。列レベルの正典は
+[SCHEMA.md](SCHEMA.md) — 個々の列の意味・不変条件・NULL条件はそちらを参照する。
+
 **導出金額は保存しない**。ただし「観測された金額の事実」（SDK推計 `cost_usd_sdk`・実請求
 `billed_usd`）は事実として保存する — 保存しないのは自前計算の解釈だけ。
 
 ```sql
 request(request_id PK, message_id, session_id, agent_id, lineage_id, prompt_id, ts,
         model, input_tok, output_tok, cache_read_tok,
-        cache_w5m_tok, cache_w1h_tok,            -- TTL別内訳（実在を確認済み）
+        cache_w5m_tok, cache_w1h_tok, cache_wunknown_tok, -- TTL別内訳＋TTL不明分（実在を確認済み）
         server_tool_use, service_tier, speed, geo,
         stop_reason, on_main_path, is_synthetic, is_interrupted,
-        source,           -- transcript | otel | remote
+        source,           -- transcript | otel（remoteはロードマップ未実装）
         parser_version, raw_path, query_source, effort, cost_usd_sdk, end_ts, api_duration_ms)
-prompt(prompt_id PK, session_id, ts, text /*全文*/, interrupted_message_id, task_label)
-tool_call(tool_use_id PK, request_id, name, ts, is_error, result_bytes)   -- 本文は保存しない
-agent(agent_id PK, session_id, agent_type, parent_tool_use_id, spawn_depth, resolved_model)
-session(session_id PK, project, slug, git_branch, version, started, ended)
-permission_mode_event(session_id, ts, mode, raw_path, PK(session_id,ts,mode))
+request_iteration(request_id, seq, kind /*message|advisor_message|fallback_message*/, model,
+                   input_tok, output_tok, cache_read_tok, cache_w5m_tok, cache_w1h_tok,
+                   PK(request_id,seq))     -- advisor/fallback利用量。top-level usageに含まれない
+prompt(prompt_id PK, session_id, ts, text /*リダクション済み全文*/, interrupted_message_id, task_label)
+tool_call(tool_use_id PK, request_id, session_id, agent_id, prompt_id, name, ts,
+          is_error, result_bytes, file_path, lines_changed, result_ts, workflow_run_id)
+          -- 本文は保存しない
+agent(agent_id PK, session_id, agent_type, parent_tool_use_id, spawn_depth, resolved_model,
+      workflow_run_id)
+session(session_id PK, project, slug, git_branch, cc_version, first_ts, last_ts)
+permission_mode_event(session_id, ts, mode, raw_path, ts_source, PK(session_id,ts,mode))
 hook_event(ts, kind, session_id, prompt_id, payload_json)  -- 待機時間・compaction時刻・context水位
-otel_event(ts, request_id?, query_source, effort, cost_usd_sdk, raw_json)  -- タップ由来
+otel_event(ts, kind, session_id, request_id, prompt_id, model, effort, query_source, speed,
+           input_tok, output_tok, cache_read_tok, cache_creation_tok,
+           cost_usd_sdk, duration_ms, error, status_code, dedup_key UNIQUE, raw_json)  -- タップ由来
 -- 人間とAIの判断（spool経由・rebuildを生き残る）
 marker(marker_id PK, ts_start, ts_end, category, hypothesis, expected_effect,
        verdict, verdict_ts, decided_by, saving_usd, saving_low_usd, saving_high_usd,
@@ -88,19 +99,32 @@ work_task(task_id PK, title, goal, category, project, ts_start, ts_end, status,
           outcome, quality_score, rework_minutes, note, created_by)
 task_prompt(task_id, prompt_id UNIQUE, attached_ts, source, confidence)
 roi_cost(cost_id PK, ts, kind, minutes, usd, note, source)
+commit_event(sha PK, ts, repo, repo_path, branch, subject, insertions, deletions,
+             files_json, prompt_id)        -- git post-commitセンサー由来
 regime_event(ts, kind /*cc_version|model_new|price_change|config_change*/, detail)  -- 外生ショック台帳
 -- 参照
 price(model, valid_from, valid_to, in_usd, out_usd, cache_read_x, cache_w5m_x, cache_w1h_x,
       batch_x, fast_x, geo_us_x, source_url)     -- SCD2。gitのprices.jsonが原本
 price_server_tool(tool, valid_from, valid_to, usd_per_unit, source_url)
-invoice(month PK, billed_usd, note)
+invoice(month PK, billed_usd, note, ts)
 official_cost_daily(starting_at, ending_at, workspace_id, cost_type, description,
                     model, token_type, context_window, inference_geo, service_tier,
                     amount_usd, observed_at)
 -- 運用
 quarantine(ts, src, reason, raw)
 ingest_log(ts, manifest_pos, segments, records, quarantined, parser_version)
+lineage_state(lineage_id PK, prompt_id)                          -- 取込内部状態
+transcript_file_state(raw_path, generation, last_ts, PK(raw_path,generation))  -- 取込内部状態
+meta(key PK, value)                                              -- 取込内部状態
 ```
+
+`official_cost_daily` のworkspace絞り込みはCost API側では行えないため、snapshotのscopeと一致する行だけを
+取込時に保存する。既定workspaceはCLI/configで`default`と指定し、scopeとDBでは`''`を正準表現とする。
+現在のgroupingはinference geoを含まないため、公式仕様どおり`inference_geo`は常に空である。
+Priority TierはCost APIの対象外で、code_executionとともに現行のtokens＋web_search突合から除外される。
+このためPriority Tier利用時はofficial側が過小となり、残差が負に振れうる。Cost APIデータは
+「typically appears within 5 minutes… though delays may occasionally be longer」であり、当日分は未確定なので
+突合は最低1日遅らせる。
 
 ## 4. 導出（SQLビュー — git管理・保存しない）
 
@@ -113,7 +137,7 @@ ingest_log(ts, manifest_pos, segments, records, quarantined, parser_version)
 | `v_task_efficiency` | work_task単位のprompt/request/agent費、経過、outcome、quality、rework。異なるcategoryを単純比較しない |
 | `v_context_overhead` | **固定オーバーヘッド組成**: セッション初回リクエストの cache_creation からシステムプロンプト＋ツール定義＋CLAUDE.md/メモリ規模を推定し推移を追う（「使わないMCPを外す」=全セッションに効く最安レバーの計測） |
 | `v_request_permission_mode` / `v_permission_mode_daily` | 各request時点の直近permission-modeをas-of join。Auto期間の**見えているrequest費**でありclassifier費そのものではない |
-| `v_cost_reconciliation_daily` | Cost APIのtokens＋web_search実額 − 同じUTC日のmetsuke同費目。正の値は未説明残差。code_executionと外部MCP料金は除外 |
+| `v_cost_reconciliation_daily` | 設定workspaceのCost API tokens＋web_search実額 − 同じUTC日のmetsuke同費目。正の値は未説明残差。code_execution、Cost API対象外のPriority Tier、外部MCP料金は除外。複数workspaceの過去行が残っても設定scopeだけを使い、ledger額を多重減算しない |
 | `v_unaccounted` | 完全欠落中断の入力側下限に、同一モデルの出力p50/p90を別列で付ける。推定値は`v_daily`へ足さない |
 | `v_api_error_exposure` | API errorを同一sessionの成功request費p50/p90でレンジ化。下限0で、請求されたとの断定ではない |
 | `v_health` | 鮮度（ソース別）・取込ゼロ・quarantine件数・第2推定器乖離・未知モデル・**ラベルカバレッジ**（task_label未付与率・outcome欠落率）・orphan agent |
