@@ -809,11 +809,12 @@ def _ingest_iterations(
     stats: IngestStats,
 ) -> None:
     iterations = usage.get("iterations")
-    if iterations is None:
+    if iterations is not None and not isinstance(iterations, list):
+        raise ValueError("assistant usage iterations is not a list")
+    if not iterations:
+        # An empty list means no iteration records were captured, like a missing key.
         conn.execute("DELETE FROM request_iteration WHERE request_id=?", (request_id,))
         return
-    if not isinstance(iterations, list):
-        raise ValueError("assistant usage iterations is not a list")
 
     rows = []
     message_totals = {
