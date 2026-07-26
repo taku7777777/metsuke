@@ -185,6 +185,23 @@ SELECT
 FROM v_request_permission_mode
 GROUP BY day_utc, COALESCE(permission_mode,'unknown');
 
+DROP VIEW IF EXISTS v_tool_decision_daily;
+CREATE VIEW v_tool_decision_daily AS
+SELECT
+    date(td.ts,'unixepoch') AS day_utc,
+    COALESCE(r.permission_mode,'unknown') AS permission_mode,
+    td.decision,
+    td.source,
+    COUNT(*) AS n_decisions
+FROM tool_decision td
+LEFT JOIN tool_call tc ON tc.tool_use_id=td.tool_use_id
+LEFT JOIN v_request_permission_mode r ON r.request_id=tc.request_id
+GROUP BY
+    date(td.ts,'unixepoch'),
+    COALESCE(r.permission_mode,'unknown'),
+    td.decision,
+    td.source;
+
 DROP VIEW IF EXISTS v_official_cost_daily;
 CREATE VIEW v_official_cost_daily AS
 SELECT

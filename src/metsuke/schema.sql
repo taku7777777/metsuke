@@ -55,13 +55,18 @@ CREATE TABLE IF NOT EXISTS request_iteration (
 
 -- Claude Code permission mode changes are non-billing metadata, but retaining
 -- them lets us compare visible spend and official residuals while Auto mode was
--- active.  The raw transcript remains the source of truth.
+-- active. Transcript and OTel rows can coexist with slightly different
+-- timestamps for the same mode; their mode values agree, so the latest-row
+-- as-of join remains valid.
 CREATE TABLE IF NOT EXISTS permission_mode_event (
     session_id TEXT NOT NULL,
     ts REAL NOT NULL,
     mode TEXT NOT NULL,
     raw_path TEXT,
     ts_source TEXT NOT NULL DEFAULT 'observed',
+    src TEXT NOT NULL DEFAULT 'transcript',
+    from_mode TEXT,
+    change_trigger TEXT,
     PRIMARY KEY (session_id, ts, mode)
 );
 CREATE INDEX IF NOT EXISTS idx_permission_mode_session_ts
@@ -92,6 +97,20 @@ CREATE TABLE IF NOT EXISTS tool_call (
     workflow_run_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tool_prompt ON tool_call(prompt_id);
+
+-- OTel decision facts stay separate from transcript-primary tool_call rows.
+CREATE TABLE IF NOT EXISTS tool_decision (
+    tool_use_id TEXT PRIMARY KEY,
+    ts REAL NOT NULL,
+    session_id TEXT,
+    prompt_id TEXT,
+    tool_name TEXT,
+    decision TEXT,      -- accept | reject
+    source TEXT,        -- config | hook | user_permanent | ...
+    tool_source TEXT    -- builtin | mcp | sdk_host_builtin_mcp
+);
+CREATE INDEX IF NOT EXISTS idx_tool_decision_session_ts
+    ON tool_decision(session_id, ts);
 
 CREATE TABLE IF NOT EXISTS agent (
     agent_id TEXT PRIMARY KEY,

@@ -78,13 +78,18 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         conn.execute("ALTER TABLE agent ADD COLUMN workflow_run_id TEXT")
     except sqlite3.OperationalError:
         pass
-    try:
-        conn.execute(
-            "ALTER TABLE permission_mode_event "
-            "ADD COLUMN ts_source TEXT NOT NULL DEFAULT 'observed'"
-        )
-    except sqlite3.OperationalError:
-        pass
+    for column, kind in (
+        ("ts_source", "TEXT NOT NULL DEFAULT 'observed'"),
+        ("src", "TEXT NOT NULL DEFAULT 'transcript'"),
+        ("from_mode", "TEXT"),
+        ("change_trigger", "TEXT"),
+    ):
+        try:
+            conn.execute(
+                f"ALTER TABLE permission_mode_event ADD COLUMN {column} {kind}"
+            )
+        except sqlite3.OperationalError:
+            pass
     try:
         conn.execute("ALTER TABLE price ADD COLUMN source_url TEXT")
     except sqlite3.OperationalError:

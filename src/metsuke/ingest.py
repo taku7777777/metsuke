@@ -31,7 +31,7 @@ from pathlib import Path
 from . import archiver, config, ledger, official_cost
 from .redaction import REDACTION_VERSION, redact
 
-PARSER_VERSION = 15
+PARSER_VERSION = 16
 _MODEL_DATE_SUFFIX = re.compile(r"-\d{8}$")
 _ITERATION_KINDS = {"message", "advisor_message", "fallback_message"}
 _TASK_NOTIFICATION_HEAD = re.compile(
@@ -63,6 +63,8 @@ _OTEL_SAFE_ATTRIBUTES = {
     "cache_read_tokens", "cache_creation_tokens", "cost_usd", "duration_ms",
     "error", "status_code", "attempt", "agent.name", "skill.name", "plugin.name",
     "marketplace.name", "mcp_server.name", "mcp_tool.name", "workflow.run_id",
+    "tool_name", "tool_use_id", "decision", "source", "tool_source",
+    "from_mode", "to_mode", "trigger",
 }
 TASK_LABELS = {"feature", "incident", "design", "refactor", "chore"}
 TASK_OUTCOMES = {"completed", "partial", "abandoned"}
@@ -466,16 +468,32 @@ def _ingest_otel(conn, entry, stats) -> None:
             try:
                 attrs = resource_attrs | _otel_attributes(record)
                 kind = attrs.get("event.name")
-                if kind not in {"api_request", "api_error"}:
+                if kind not in {
+                    "api_request",
+                    "api_error",
+                    "tool_decision",
+                    "permission_mode_changed",
+                }:
                     continue
                 request_id = attrs.get("request_id")
                 session_id = attrs.get("session.id") or attrs.get("session_id")
                 sequence = attrs.get("event.sequence")
                 if sequence is None:
                     sequence = attrs.get("event_sequence")
-                if request_id is None and (not session_id or sequence is None):
+                if kind == "tool_decision":
+                    dedup = attrs.get("tool_use_id")
+                    if not dedup:
+                        raise ValueError("OTel tool_decision missing tool_use_id")
+                elif kind == "permission_mode_changed":
+                    # This event's wire shape has not yet been observed locally.
+                    # Incomplete records are ignored instead of quarantined.
+                    if not session_id or sequence is None:
+                        continue
+                    dedup = f"{session_id}:{sequence}:{kind}"
+                elif request_id is None and (not session_id or sequence is None):
                     raise ValueError("OTel event missing request_id or session/sequence identity")
-                dedup = request_id or f"{session_id or ''}:{sequence if sequence is not None else ''}:{kind}"
+                else:
+                    dedup = request_id or f"{session_id}:{sequence}:{kind}"
                 ts = int(record["timeUnixNano"]) / 1e9
                 safe_attrs = {
                     key: value for key, value in attrs.items()
@@ -1466,7 +1484,67 @@ def _derive_commits(conn) -> None:
 
 
 def _derive_otel(conn) -> None:
-    """Converge native OTel requests with transcript billing truth (rule 7)."""
+    """Derive OTel enrichment while preserving transcript billing truth (rule 7)."""
+    decision_events = conn.execute(
+        "SELECT * FROM otel_event WHERE kind='tool_decision' ORDER BY ts"
+    ).fetchall()
+    for event in decision_events:
+        attrs = json.loads(event["raw_json"]).get("attributes") or {}
+        tool_use_id = attrs.get("tool_use_id")
+        if not tool_use_id:
+            continue
+        conn.execute(
+            """INSERT OR IGNORE INTO tool_decision
+               (tool_use_id,ts,session_id,prompt_id,tool_name,decision,source,tool_source)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                tool_use_id,
+                event["ts"],
+                event["session_id"],
+                event["prompt_id"],
+                attrs.get("tool_name"),
+                attrs.get("decision"),
+                attrs.get("source"),
+                attrs.get("tool_source"),
+            ),
+        )
+
+    mode_events = conn.execute(
+        "SELECT * FROM otel_event WHERE kind='permission_mode_changed' ORDER BY ts"
+    ).fetchall()
+    for event in mode_events:
+        attrs = json.loads(event["raw_json"]).get("attributes") or {}
+        from_mode = attrs.get("from_mode")
+        to_mode = attrs.get("to_mode")
+        change_trigger = attrs.get("trigger")
+        # The wire shape is not yet locally observed, so require only to_mode:
+        # it is the load-bearing value stored as mode. Optional attributes are
+        # retained when present and otherwise remain NULL.
+        if (
+            not event["session_id"]
+            or not isinstance(to_mode, str)
+            or not to_mode
+        ):
+            continue
+        if not isinstance(from_mode, str) or not from_mode:
+            from_mode = None
+        if not isinstance(change_trigger, str) or not change_trigger:
+            change_trigger = None
+        # Transcript and OTel timestamps can differ slightly for the same mode
+        # change. Both facts remain: the latest as-of match has the same mode.
+        conn.execute(
+            """INSERT OR IGNORE INTO permission_mode_event
+               (session_id,ts,mode,raw_path,ts_source,src,from_mode,change_trigger)
+               VALUES (?,?,?,NULL,'observed','otel',?,?)""",
+            (
+                event["session_id"],
+                event["ts"],
+                to_mode,
+                from_mode,
+                change_trigger,
+            ),
+        )
+
     events = conn.execute(
         "SELECT * FROM otel_event WHERE kind='api_request' AND request_id IS NOT NULL ORDER BY ts"
     ).fetchall()
