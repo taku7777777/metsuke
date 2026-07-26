@@ -193,19 +193,52 @@
 - **罠**: ttl_expiryは内在証拠による分類で、介入による因果削減額の保証ではない。
   休暇・モデル変更・設定変更はregime_eventと併記し、データ不足は結論にしない。
 
-## 15. 公式日次実額との未説明残差
+## 15. 公式日次実額との未説明残差（オプション。既定では未使用）
+
+**前提**: この指標はCost APIを同期している環境でのみ成立する。`metsuke cost sync`を実行して
+`official_cost_daily`に行があり、かつ`meta.official_cost_workspace_id`が設定されている場合に限る。
+**既定の運用ではCost APIを使わない**（Admin APIは個人アカウント非対応で、サブスクリプション利用では
+実額アンカーが原理的に存在しないため）。未同期の環境では`v_cost_reconciliation_daily`は0行を返し、
+残差もAuto visible shareも表示されない。これは故障ではなく既定状態である。
 
 - **定義**: `v_cost_reconciliation_daily.unexplained_residual_usd` =
   Claude Code workspaceのCost API `tokens + web_search` − 同じUTC日のmetsuke
   `token_cost + web_search`。`metsuke cost status`と、当日分があれば`metsuke today`に表示する。
 - **単位**: USD/UTC日。正値はmetsuke未捕捉、負値は単価・境界・更新遅延等の不整合候補。
-- **Auto mode**: `permission_mode_event`からAuto期間の見えているrequest費と構成比を併記する。
-  classifier呼出しが親requestの`cache_read_tok`等へ載るとは仮定しない。Cost APIは日次のため、
-  同日にAuto/通常が混在した残差をclassifier費へ直接帰属できず、相関観察に留める。
 - **対象外**: `code_execution`は公式実額を参考列へ保存するが残差へ入れない。外部MCP事業者の料金も
   入れない。中断・API errorの推定レンジも別表示で、残差から機械的に控除しない。
 - **罠**: Cost APIは通常約5分遅れ、UTC境界である。組織全体ではなくClaude Code workspaceを
   必ず指定する。Admin API非対応の個人アカウント等では利用できない。
+
+## 16. permission mode別の見えている費用（Auto可視シェア）
+
+- **定義**: `v_request_permission_mode` / `v_permission_mode_daily`。transcriptの`permission-mode`と
+  OTelの`permission_mode_changed`を`permission_mode_event`へ格納し、同一sessionの直近イベントを
+  requestへas-of joinする。`v_tool_decision_daily`は`tool_decision`をtool_use_idでtool_callへ結び、
+  UTC日×permission_mode×decision×sourceの判定件数を集計する。
+- **単位**: USD・request数／UTC日・モード別、および判定件数／UTC日・モード・decision・source別。
+- **これは何ではないか**: **Auto中に見えている作業費であって、Auto判定そのものの費用ではない。**
+  Autoに固有の課金項目は存在せず、単価や係数がpermission modeで変わる経路も無い。判定の
+  OTelイベントにはトークン列がないため、判定回数は観測できても金額は観測できない。
+  **上限も下限も置かず、0円とも見積り値とも扱わない。**
+- **罠（帯で読む）**: `unknown`は「別のモード」ではなく欠測。実測では`unknown`の94%が
+  `permission_mode_event`を1件も持たないsession（旧セッション・旧バージョン）に属する。したがって
+  Auto比率は単一値にならず、「Autoのみ」を下限、「Auto + unknown」を上限とする帯で読む。
+- **罠（集計境界）**: `v_permission_mode_daily`はUTC日、`v_daily` / statusline / 日次予算は端末
+  ローカル日。両者を並べるときは同じ境界で取り直す。
+- **罠（帰属）**: サブエージェントのrequestはjoinキーが`session_id`のため親のモードを継承する。
+  「Autoが引き起こした費用」と読むと誤り。
+- **取得済み（実測で確認）**: `claude_code.tool_decision`からaccept/reject・source・tool_sourceを
+  取得する。2026-07-27の実データで68件を取り込み、`tool_use_id`による`tool_call`への結合率は
+  68/68=100%。これにより判定回数という分母が得られる。
+- **未観測（コードは実装済み・発火の確認待ち）**: `claude_code.permission_mode_changed`からの
+  from/to mode・trigger補完は、モード遷移が発生していないため**まだ1行も観測できていない**。
+  属性名は公式仕様に依拠しており、実物で確認していない。derive条件は`session_id`と非空の`to_mode`
+  だけを必須にして残りをNULL許容にしてあるが、**属性名そのものが違えば0行のまま無言で失敗する**。
+  初回のモード遷移で `SELECT * FROM permission_mode_event WHERE src='otel'` を確認すること。
+  `trigger='auto_gate_denied'` の観測可否はこの確認に依存する。
+- **金額は得られない**: いずれの判定イベントにもトークン列は無い。**分母は得られても金額は
+  得られない。**
 
 ## L. 行動レバー一覧（帰属分析はこの語彙で書く）
 

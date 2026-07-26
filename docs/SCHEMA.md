@@ -94,6 +94,9 @@
 - `agent(agent_id PK, session_id, agent_type, parent_tool_use_id, spawn_depth, resolved_model, workflow_run_id)`
   — `parent_tool_use_id` は同じworkflow_run_idを持つtool_callのうち `(ts, tool_use_id)` 最小の行へ
   毎回再導出される（到着順によらず親子リンクは確定的）。
+- `tool_decision(tool_use_id PK, ts, session_id, prompt_id, tool_name, decision, source, tool_source)`
+  — OTelの`tool_decision`を保存する。transcript一次の`tool_call`とは別表に置き、
+  `tool_use_id`でそのまま結合する。判定イベントにトークン列はなく、金額は導出しない。
 
 ### session
 
@@ -101,11 +104,17 @@
 
 ### permission_mode_event
 
-`session_id, ts, mode, raw_path, ts_source`。Claude Codeの`permission-mode`レコードを保存する。
-原本には時刻がないため、同一JSONL内の直前の時刻（ファイル先頭のみ直後）を採用し、
-`ts_source='adjacent'`で推定値であることを明示する。追記セグメントをまたぐ直前時刻も保持する。
-各requestへの割当は同一sessionの直近イベントをas-of joinする。`mode='auto'`はAuto classifierの
-有効区間を示すが、classifier自身のトークン行を意味しない。
+`session_id, ts, mode, raw_path, ts_source, src, from_mode, change_trigger`。
+`src='transcript'`はClaude Codeの`permission-mode`レコードを保存する。原本に時刻がない場合は、
+同一JSONL内の直前の時刻（ファイル先頭のみ直後）を採用し、`ts_source='adjacent'`で推定値であることを
+明示する。追記セグメントをまたぐ直前時刻も保持する。`src='otel'`は
+`permission_mode_changed`を`mode=to_mode`, `from_mode`, `change_trigger=trigger`,
+`ts_source='observed'`として保存する。
+各requestへの割当は同一sessionの直近イベントをas-of joinする。`mode='auto'`はAuto判定が有効だった
+区間を示すだけで、判定自身のトークン行を意味しない。イベントを1件も持たないsessionのrequestは
+`permission_mode` が NULL になる（別モードではなく欠測）。joinキーが`session_id`のため、
+サブエージェントのrequestは親のモードを継承する。transcriptとOTelの同じ遷移は時刻がわずかに
+ずれて併存するがmode値は一致するため、直近1件のas-of joinには影響しない。
 
 ### hook_event — センサー時系列（Stage 2〜）
 
@@ -134,7 +143,7 @@
 
 ### otel_event — OTelタップ生イベント（2026-07-17〜）
 
-`ts, kind(api_request|api_error), session_id, request_id, prompt_id, model(生), effort,
+`ts, kind(api_request|api_error|tool_decision|permission_mode_changed), session_id, request_id, prompt_id, model(生), effort,
 query_source, speed, 4種トークン(TTL内訳なし), cost_usd_sdk, duration_ms, error, status_code,
 dedup_key UNIQUE, raw_json`
 
@@ -142,6 +151,9 @@ dedup_key UNIQUE, raw_json`
   不在 → source='otel' として request に計上（どちらが先に届いても最終状態は同一 — テスト固定）。
 - api_error はコスト計上されない（証拠のみ）。集計は request 側で行い、otel_event を直接
   金額集計に使わない。
+- tool_decisionの`dedup_key`は`tool_use_id`、permission_mode_changedは
+  `session_id:event.sequence:kind`。安全属性だけを`raw_json`へ残して派生表へ展開し、両イベントの
+  既存トークン列はNULLのままにする。
 
 ### 参照・運用
 
@@ -174,6 +186,7 @@ dedup_key UNIQUE, raw_json`
 | `v_label_coverage` | ISO週ごとの task_label 付与率・outcome 存在率＋**コスト加重**カバレッジ（METRICS §9 の分母） |
 | `v_background` | source='otel' の日次×query_source 集計 = 背景機能コストの見える化 |
 | `v_request_permission_mode` / `v_permission_mode_daily` | request時点のAuto/default等をas-of joinし、UTC日次の見えている費用を分解 |
+| `v_tool_decision_daily` | UTC日×permission_mode×decision×sourceの判定件数。tool_use_idからtool_callとrequestを経由してmodeを解決する。金額列は持たない |
 | `v_official_cost_daily` / `v_cost_reconciliation_daily` | 設定workspaceのCost API実額と同一費目（tokens＋web_search）の差。code_executionは参考列のみ、Cost API対象外のPriority Tierと外部MCPも残差対象外。過去の複数workspace行があっても設定scopeだけを使い、ledger額を多重減算しない |
 | `v_task_efficiency` | work_taskごとのプロンプト・request・agent・費用・経過時間・品質・手戻り。タスク間比較の主語であり、単一プロンプトを成果の代理にしない |
 | `v_unaccounted` / `v_api_error_exposure` | 完全欠落中断の入力下限（`(cache_read_tok × in_usd × cache_read_x + input_tok × in_usd) × price_factor / 1M`）＋出力p50/p90（同じく `price_factor` 適用） / API errorの0〜同一session p90露出レンジ。どちらも確定総額へ足さない |

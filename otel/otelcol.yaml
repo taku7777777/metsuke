@@ -5,11 +5,22 @@ receivers:
         endpoint: 127.0.0.1:__OTEL_PORT__
 
 processors:
+  # 取り込む event.name の allowlist。ここに無いものは破棄する。
+  #   api_request / api_error       — トークンとコストの一次データ
+  #   tool_decision                 — 承認判定の発生と結果(decision / source)。トークン列は持たない
+  #   permission_mode_changed       — モード遷移。trigger=auto_gate_denied 等。transcript の
+  #                                   permission-mode レコードに対する第2ソース
+  # tool_decision / permission_mode_changed は「判定が起きた事実」であって費用ではない。
+  # 金額はこれらからは得られない(→ docs/METRICS.md §16)。
   filter/metsuke_events:
     error_mode: ignore
     logs:
       log_record:
-        - 'attributes["event.name"] != "api_request" and attributes["event.name"] != "api_error"'
+        - >-
+          attributes["event.name"] != "api_request"
+          and attributes["event.name"] != "api_error"
+          and attributes["event.name"] != "tool_decision"
+          and attributes["event.name"] != "permission_mode_changed"
   attributes/metsuke_privacy:
     actions:
       - key: user.email
@@ -23,6 +34,16 @@ processors:
       - key: organization.id
         action: delete
       - key: workspace.host_paths
+        action: delete
+      # 以下は OTEL_LOG_TOOL_DETAILS=0 / OTEL_LOG_USER_PROMPTS=0 で本来出力されないが、
+      # 設定が外れた場合にプロンプト・ツール引数が events.json へ落ちるのを防ぐ二重防御。
+      - key: tool_parameters
+        action: delete
+      - key: tool_input
+        action: delete
+      - key: prompt
+        action: delete
+      - key: response
         action: delete
   resource/metsuke_privacy:
     attributes:
@@ -43,7 +64,9 @@ exporters:
   file/metsuke:
     path: __OTEL_DIR__/events.json
     rotation:
-      max_megabytes: 32
+      # tool_decision の追加でイベント件数が概ね倍になる(api_request と同オーダー)。
+      # 保持期間を維持するため 32MB×3 から引き上げる。
+      max_megabytes: 64
       max_backups: 3
 
 service:

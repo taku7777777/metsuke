@@ -616,7 +616,7 @@ def test_interrupted_output_depends_on_merged_stop_reason(env):
     assert rows["req_BEFORE"]["output_tok"] == 200
     assert rows["req_MID"]["output_tok"] is None
     assert all(row["is_interrupted"] == 1 for row in rows.values())
-    assert all(row["parser_version"] == 15 for row in rows.values())
+    assert all(row["parser_version"] == ingest.PARSER_VERSION for row in rows.values())
     conn.close()
 
 

@@ -10,6 +10,7 @@ from metsuke import archiver, ingest, ledger
 
 
 ROOT = Path(__file__).parents[1]
+TOOL_DECISION_FIXTURE = ROOT / "tests" / "fixtures" / "otel" / "tool_decision.json"
 
 
 def _attr(key, value, value_type="stringValue"):
@@ -102,6 +103,31 @@ def _write_transcript(source, ts):
     path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
 
 
+def _add_tool_call_to_transcript(source, permission_ts):
+    path = source / "project" / "session-1.jsonl"
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    records.insert(
+        1,
+        {
+            "type": "permission-mode",
+            "sessionId": "session-1",
+            "timestamp": dt.datetime.fromtimestamp(
+                permission_ts, dt.UTC
+            ).isoformat().replace("+00:00", "Z"),
+            "mode": "auto",
+        },
+    )
+    records[-1]["message"]["content"] = [
+        {
+            "type": "tool_use",
+            "id": "toolu_01TzHbfjUwcRx2pTroxjbfjn",
+            "name": "Bash",
+            "input": {"command": "true"},
+        }
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in records) + "\n")
+
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -135,6 +161,154 @@ def test_otlp_expansion_filter_and_dedup(env):
     assert request["cost_usd_sdk"] == 0.123 and request["query_source"] == "away_summary"
     assert "resourceLogs" not in request["raw_json"]
     assert json.loads(request["raw_json"])["attributes"]["session.id"] == "session-1"
+    conn.close()
+
+
+def test_observed_tool_decision_is_derived_joinable_idempotent_and_cost_neutral(env):
+    home, source = env
+    decision_envelope = json.loads(TOOL_DECISION_FIXTURE.read_text())
+    decision_record = decision_envelope["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
+    decision_ts = int(decision_record["timeUnixNano"]) / 1e9
+    _write_transcript(source, decision_ts - 1)
+    _add_tool_call_to_transcript(source, decision_ts - 2)
+    archiver.run(source)
+    conn = ledger.connect()
+    ingest.run(conn)
+    cost_before = conn.execute("SELECT SUM(cost_usd) FROM v_daily").fetchone()[0]
+
+    directory = home / "otel"
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in ("decision.json", "decision-copy.json"):
+        (directory / name).write_text(json.dumps(decision_envelope) + "\n")
+    archiver.run(source)
+    ingest.run(conn)
+    ingest.run(conn)
+
+    event = conn.execute(
+        "SELECT * FROM otel_event WHERE kind='tool_decision'"
+    ).fetchone()
+    assert event["dedup_key"] == "toolu_01TzHbfjUwcRx2pTroxjbfjn"
+    assert event["input_tok"] is None and event["cost_usd_sdk"] is None
+    safe = json.loads(event["raw_json"])["attributes"]
+    assert safe["decision"] == "accept" and safe["source"] == "config"
+    assert "terminal.type" not in safe and "event.timestamp" not in safe
+
+    row = conn.execute(
+        """SELECT td.*,tc.request_id,tc.name
+           FROM tool_decision td
+           JOIN tool_call tc USING(tool_use_id)"""
+    ).fetchone()
+    assert row["tool_use_id"] == "toolu_01TzHbfjUwcRx2pTroxjbfjn"
+    assert row["session_id"] == "session-1" and row["prompt_id"] == "prompt-1"
+    assert row["tool_name"] == "Bash" and row["name"] == "Bash"
+    assert row["decision"] == "accept" and row["source"] == "config"
+    assert row["tool_source"] == "builtin" and row["request_id"] == "req_same"
+    daily = conn.execute("SELECT * FROM v_tool_decision_daily").fetchone()
+    assert daily["day_utc"] == dt.datetime.fromtimestamp(
+        decision_ts, dt.UTC
+    ).date().isoformat()
+    assert daily["permission_mode"] == "auto"
+    assert daily["decision"] == "accept" and daily["source"] == "config"
+    assert daily["n_decisions"] == 1
+    assert conn.execute("SELECT COUNT(*) FROM tool_decision").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM otel_event").fetchone()[0] == 1
+    assert conn.execute("SELECT SUM(cost_usd) FROM v_daily").fetchone()[0] == pytest.approx(
+        cost_before
+    )
+
+    expected = tuple(row)
+    conn.close()
+    ingest.rebuild()
+    rebuilt = ledger.connect_readonly()
+    rebuilt_row = rebuilt.execute(
+        """SELECT td.*,tc.request_id,tc.name
+           FROM tool_decision td
+           JOIN tool_call tc USING(tool_use_id)"""
+    ).fetchone()
+    assert tuple(rebuilt_row) == expected
+    rebuilt.close()
+
+
+def test_permission_mode_changed_derives_complete_event_and_skips_missing_attributes(env):
+    home, source = env
+    now = 1_784_250_000.0
+    complete = _record("permission_mode_changed", now, None, sequence=50)
+    complete["attributes"].extend(
+        [
+            _attr("from_mode", "default"),
+            _attr("to_mode", "auto"),
+            _attr("trigger", "auto_opt_in"),
+        ]
+    )
+    missing_derive_attributes = _record(
+        "permission_mode_changed", now + 1, None, sequence=51
+    )
+    missing_identity = _record(
+        "permission_mode_changed", now + 2, None, session_id="", sequence=52
+    )
+    missing_from_mode = _record(
+        "permission_mode_changed", now + 3, None, sequence=53
+    )
+    missing_from_mode["attributes"].extend(
+        [
+            _attr("to_mode", "auto"),
+            _attr("trigger", "auto_gate_denied"),
+        ]
+    )
+    missing_trigger = _record(
+        "permission_mode_changed", now + 4, None, sequence=54
+    )
+    missing_trigger["attributes"].extend(
+        [
+            _attr("from_mode", "auto"),
+            _attr("to_mode", "default"),
+        ]
+    )
+    _write_otel(
+        home,
+        "permission-mode.json",
+        [
+            complete,
+            missing_derive_attributes,
+            missing_identity,
+            missing_from_mode,
+            missing_trigger,
+        ],
+    )
+    archiver.run(source)
+    conn = ledger.connect()
+    stats = ingest.run(conn)
+
+    events = list(
+        conn.execute(
+            """SELECT dedup_key FROM otel_event
+               WHERE kind='permission_mode_changed' ORDER BY ts"""
+        )
+    )
+    assert [row["dedup_key"] for row in events] == [
+        "session-1:50:permission_mode_changed",
+        "session-1:51:permission_mode_changed",
+        "session-1:53:permission_mode_changed",
+        "session-1:54:permission_mode_changed",
+    ]
+    modes = list(conn.execute("SELECT * FROM permission_mode_event ORDER BY ts"))
+    mode = modes[0]
+    assert mode["session_id"] == "session-1" and mode["ts"] == now
+    assert mode["mode"] == "auto" and mode["from_mode"] == "default"
+    assert mode["change_trigger"] == "auto_opt_in"
+    assert mode["ts_source"] == "observed" and mode["src"] == "otel"
+    assert mode["raw_path"] is None
+    assert modes[1]["mode"] == "auto"
+    assert modes[1]["from_mode"] is None
+    assert modes[1]["change_trigger"] == "auto_gate_denied"
+    assert modes[2]["mode"] == "default"
+    assert modes[2]["from_mode"] == "auto"
+    assert modes[2]["change_trigger"] is None
+    assert stats.quarantined == 0
+    assert conn.execute("SELECT COUNT(*) FROM quarantine").fetchone()[0] == 0
+
+    ingest.run(conn)
+    assert conn.execute("SELECT COUNT(*) FROM permission_mode_event").fetchone()[0] == 3
     conn.close()
 
 
@@ -366,15 +540,60 @@ def test_otel_request_migration_idempotent(tmp_path, monkeypatch):
     again.close()
 
 
+def test_permission_mode_event_migration_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    path = tmp_path / "old-permission.db"
+    old = sqlite3.connect(path)
+    old.execute(
+        """CREATE TABLE permission_mode_event (
+        session_id TEXT NOT NULL,ts REAL NOT NULL,mode TEXT NOT NULL,raw_path TEXT,
+        ts_source TEXT NOT NULL DEFAULT 'observed',
+        PRIMARY KEY(session_id,ts,mode))"""
+    )
+    old.execute(
+        """INSERT INTO permission_mode_event
+           (session_id,ts,mode,raw_path,ts_source)
+           VALUES ('session-old',1,'default','old.jsonl','adjacent')"""
+    )
+    old.commit()
+    old.close()
+
+    conn = ledger.connect(path)
+    columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(permission_mode_event)")
+    }
+    assert {"src", "from_mode", "change_trigger"} <= columns
+    migrated = conn.execute(
+        """SELECT src,from_mode,change_trigger
+           FROM permission_mode_event WHERE session_id='session-old'"""
+    ).fetchone()
+    assert tuple(migrated) == ("transcript", None, None)
+    conn.close()
+
+    again = ledger.connect(path)
+    assert {
+        row[1] for row in again.execute("PRAGMA table_info(permission_mode_event)")
+    } == columns
+    again.close()
+
+
 def test_collector_config_is_logs_only_and_privacy_filtered():
     source = (ROOT / "otel/otelcol.yaml").read_text()
     assert 'attributes["event.name"]' in source
-    assert "api_request" in source and "api_error" in source
+    for event_name in (
+        "api_request",
+        "api_error",
+        "tool_decision",
+        "permission_mode_changed",
+    ):
+        assert event_name in source
     assert "user_prompt" not in source and "tool_result" not in source
     assert "metrics:" not in source.split("pipelines:", 1)[1]
-    assert "127.0.0.1:__OTEL_PORT__" in source and "max_megabytes: 32" in source
+    assert "127.0.0.1:__OTEL_PORT__" in source and "max_megabytes: 64" in source
     assert "attributes/metsuke_privacy" in source and "resource/metsuke_privacy" in source
     assert "user.email" in source and "user.account_uuid" in source
+    for private_attribute in ("tool_parameters", "tool_input", "prompt", "response"):
+        assert private_attribute in source
 
 
 def test_otel_installer_enables_required_log_export_settings():
