@@ -6,7 +6,10 @@
 >
 > 料金の確認日: **2026-07-25（JST、同梱単価表 `src/metsuke/prices.json` の `checked_at` と一致）**
 >
-> 仕様の確認日: **2026-07-23（JST）** — キャッシュ失効の粒度、TTLの扱い、`/context`の内訳、Auto classifierの記述
+> 仕様の確認日: **2026-07-23（JST）** — キャッシュ失効の粒度、TTLの扱い、`/context`の内訳
+>
+> Auto mode・テレメトリの確認日: **2026-07-27（JST）** — permission mode別の計上、Auto判定の観測可否、
+> Claude Code公式OTelのevent/metric一覧（`claude_code.tool_decision`、`claude_code.permission_mode_changed`）
 
 このファイルはリファレンスです。ワークショップとして実施する場合の進行台本は [claude-code-cost-workshop.md](./claude-code-cost-workshop.md) にあります。90分で読む順序は、§3の実測 → §2の仕組み → §1の請求レーン → 各自のデータ、であって本ファイルの掲載順ではありません。
 
@@ -107,11 +110,15 @@ $0.030 + $0.075 + $0.375 + $0.030 + $0.010 = $0.520
 
 | モデル | 通常入力 | 5分write | 1時間write | cache read | 出力 |
 |---|---:|---:|---:|---:|---:|
+| Claude Fable 5 | $10 | $12.50 | $20 | $1.00 | $50 |
+| Claude Mythos 5 | $10 | $12.50 | $20 | $1.00 | $50 |
 | Claude Opus 5 | $5 | $6.25 | $10 | $0.50 | $25 |
 | Claude Opus 4.8 | $5 | $6.25 | $10 | $0.50 | $25 |
 | Claude Sonnet 5（2026-08-31までの導入価格） | $2 | $2.50 | $4 | $0.20 | $10 |
 | Claude Sonnet 4.6 | $3 | $3.75 | $6 | $0.30 | $15 |
 | Claude Haiku 4.5 | $1 | $1.25 | $2 | $0.10 | $5 |
+
+**単価差はモデル選択の帰結として総額を支配します。** metsukeの実測（2026-07-27時点、34,000超のrequest）では、Claude Fable 5が総額の53%（$3,527 / 10,216 request）を占め、request数で上回るOpus 4.8（11,673 request）の34%を超えていました。「どのモデルをどこに使うか」は、コンテキスト整理やキャッシュ運用より大きな桁で効きます。
 
 価格・提供条件は変わるため、この表だけを長期運用の正にはしません。発表時と単価更新時に公式Pricingを確認します。
 
@@ -242,18 +249,70 @@ APIはステートレスです。サーバー側に「この会話」という�
 
 見るべきは「必要な探索を分割できたか」です。似た依頼を多数へ無制限に並列展開し、最後に本体が同じファイルを全部読み直すと二重払いになります。
 
-### Auto modeは固定オプション料金ではないが、classifier利用を無視しない
+### Auto modeに固有の費目は無い。判定そのものの費用は測れない
 
-permission modeのAutoは、危険な操作かを判定する安全classifierを使います。Autoを有効にしただけで
-月額や1回固定の追加料金が付く仕組みではありませんが、classifier呼出しはトークン利用に数えられます。
-その利用量が親のassistant応答の`cache_read_input_tokens`等へ合算されるとは限らず、現在のローカル
-transcript/OTelにもclassifier専用requestは見つかっていません。
+permission modeのAutoは、その操作が危険かどうかを自動で判定して承認を省きます。**Autoに固有の課金項目は存在せず、
+単価や係数がpermission modeで変わる経路もありません。** 計上先は通常と同じrequestごとの
+input / output / cache read / cache write と server toolです。
 
-metsukeは`permission-mode`の変更時刻を保存し、requestをAuto期間と通常期間へ分けます。ただしこれは
-「Auto中に見えている作業費」であってclassifier費そのものではありません。Claude Code workspaceを
-指定した公式Cost APIの日次`tokens + web_search`と同じUTC日のmetsuke値を比較し、差を
-`unexplained residual`として残します。Cost APIは日次粒度なので、同じ日にAuto/通常が混在する場合は
-残差をAutoへ断定帰属せず、Auto構成比との相関として読みます。
+**判定そのもののトークン費が課金対象かどうかは、ローカル観測からは判定できません。** metsukeの実測
+（2026-07-27時点、OTel併走の10日間）では、記録された14,549件のAPI呼び出しはすべて
+`claude_code.api_request`と`claude_code.api_error`で、`query_source`も既知の値
+（`repl_main_thread`、`agent:builtin:*`、`web_search_tool`、`web_fetch_apply`、`away_summary`、
+`prompt_suggestion`、`generate_session_title`、`compact`、`side_question`、`sdk`）のみでした。
+判定に対応するAPI呼び出しはtranscriptにもOTelにも1件もありません。同じ期間にAuto中のtool呼び出しは
+11,910件あり、判定自体はその桁で起きているはずですが、対応するトークン記録が存在しません。
+
+したがって残るのは次の2つで、**ローカルデータではどちらか区別できません**。
+
+- 判定が独立したAPI requestとして発生していない
+- 発生しているが、transcript / OTelの双方に計器が無い
+
+上限も下限も置けないため、「Auto期間の費用差 = 判定の費用」とは読めません。0円と決めつけることも、
+何割かを見積もることもしません。
+
+### 判定の「回数」は取れる。「金額」は取れない
+
+費用が測れないことと、判定が観測できないことは別問題です。**判定が起きた事実そのものは公式
+テレメトリのeventとして出ており、metsukeは2026-07-27からこれを取り込みます。**
+
+| event | 得られるもの | 状態 |
+|---|---|---|
+| `claude_code.tool_decision` | tool呼び出しごとの`decision`（accept / reject）、`source`（config / hook / user_permanent / user_temporary / user_abort / user_reject）、`tool_source`、`tool_use_id` | **実測で確認済み** |
+| `claude_code.permission_mode_changed` | `from_mode` / `to_mode` / `trigger`（`auto_gate_denied`、`auto_opt_in`等） | 実装済み・**発火は未観測** |
+
+`tool_use_id`は`tool_call`の主キーとそのまま結合できるため、判定をrequest・プロンプト・
+サブエージェントへ辿れます（実データ68件で結合率100%）。これで**Auto期間の分母**（判定回数）と
+拒否率が読めます。実測では`AskUserQuestion`だけが`source=user_temporary`となり、Auto中でも
+人間の介在が要ったツールを識別できました。
+
+`permission_mode_changed`のほうは、取り込みコードはありますがモード遷移が発生しておらず
+**まだ1行も観測できていません。** 属性名は公式仕様に依拠しており実物で確認していないため、
+Autoが安全側に倒れた回数（`trigger: auto_gate_denied`）が実際に読めるかどうかは未確定です。
+
+ただし**これらのeventにトークン列は無く、金額は得られません。** 分母は得られても、
+「その判定にいくらかかったか」は上記のとおり依然として測れません。取り込みで解決したのは
+「Autoがどう振る舞ったか」であって「Autoにいくらかかったか」ではありません。
+
+### Auto中の作業費は「帯」で読む
+
+metsukeは`permission-mode`の変更時刻を保存し、requestをAuto期間と通常期間へ分けます。これは
+「Auto中に見えている作業費」であって、判定の費用ではありません。読むときの前提が3つあります。
+
+- **単一の比率にならない。** 実測（2026-07-27時点、総額$6,635.87）ではAuto 67.7%、`unknown` 11.2%、
+  acceptEdits 15.0%、default 5.7%、plan 0.4%。**Auto比率は67.7%〜78.9%の帯**として読みます。
+- **`unknown`は「別のモード」ではなく欠測。** `unknown` 8,365 requestのうち7,871件（94%）は、その
+  sessionに`permission_mode_event`が1件も無いもの（旧セッション・旧バージョン）です。残りは
+  session内の初回モードイベント以前のrequestです。
+- **サブエージェントは親sessionのモードを継承します**（as-of joinのキーがsession_id）。「Auto中に
+  見えている費用」としては正しく、「Autoが引き起こした費用」と読むと誤りです。
+
+集計境界にも注意します。`v_permission_mode_daily`はUTC日、`v_daily`・statusline・日次予算は端末
+ローカル日です。statuslineの当日累積とモード別内訳は、そのままでは突合しません。
+
+**公式Cost APIとの突合は、本書の運用では行いません。** 引ける条件が限られるためで、理由と、仮に
+引ける場合の合計値の読み方は巻末の「付記: 公式Cost APIという選択肢（本書の運用では未使用）」に
+まとめました。したがってAuto期間の費用差を未説明残差から説明することもしません。
 
 ### metsukeはどう計上するか
 
@@ -366,20 +425,15 @@ METSUKE_BUDGET_WARN_ENABLED=1
 metsuke doctor
 metsuke prices
 metsuke config
-metsuke cost status --days 14
 ```
 
 **観察点:** `state_freshness`、未知モデル、未価格server tool、quarantine、単価の最終確認日、
-日次予算、公式実額との差`unexplained residual`、Auto visible share。`fail`、未知モデル、
-未価格toolがあれば、ランキング分析より先に計測範囲を確認します。
+日次予算。`fail`、未知モデル、未価格toolがあれば、ランキング分析より先に計測範囲を確認します。
 
-初回だけ、組織のAdmin API keyを環境変数へ設定し、Claude Code workspaceを明示して同期します。
-`--to`は排他的です。キーはmetsukeへ保存しません。
-
-```sh
-ANTHROPIC_ADMIN_KEY=... metsuke cost sync \
-  --from 2026-07-20 --to 2026-07-25 --workspace wrkspc_...
-```
+**公式実額との突合はここでは行いません。** `metsuke cost status`が出す`unexplained residual`と
+Auto visible shareは、事前にCost APIを同期している場合にだけ意味を持ちます。本書はCost APIを
+利用しない前提なので、同期していない環境では該当ビューが0行になり、これらの値は表示されません。
+判断材料はローカル観測とAPI単価換算値だけで組み立てます（→ 巻末の付記）。
 
 Claude Code側では、別途`/status`で認証レーン、`/context`でコンテキスト内訳、`/mcp`でMCPごとの負荷を確認します。APIキーの値そのものは画面へ出しません。
 
@@ -566,7 +620,7 @@ requestのカバレッジ補完です。
 |---|---|
 | OTelのWeb Search | `query_source=web_search_tool`を1 request＝1検索として$0.01を補完。transcript実測値があれば実測を優先 |
 | **SDK推計値（OTelの`cost_usd`）** | Claude Code自身が別の単価表で計算した**第2推計器**。総額へは加算せず、2層の診断に使う。**層1**: 同一requestのトークン数がtranscriptと一致するか（同一起源なので不一致は取り込みバグのシグナル）。**層2**: SDK costがmetsukeの上下限レンジに収まるか（外れれば同梱単価のズレか属性欠損の想定違い） |
-| Auto利用に伴う観測コスト増分 | permission mode別に、同モデル・同規模・同種タスクのOTel費用を比較する。classifier費そのものとは断定しない |
+| Auto利用に伴う観測コスト増分 | permission mode別に、同モデル・同規模・同種タスクのOTel費用を比較する。`unknown`は欠測なので帯で読み、差をAuto判定の費用とは断定しない |
 | Cost API / Usage API | 公式の日次実額・利用量とUTC日で突合し、未説明残差を求める。**本書の運用では使わない**（引ける条件が限られるため。→ 末尾の補足） |
 | 月次請求額 | `metsuke invoice`で登録し、月次ledger総額と突合 |
 | Auto on/off校正実験 | 同型タスクを複数回実施して差を比較。上記で説明できない場合の低優先度手段 |
@@ -575,8 +629,8 @@ requestのカバレッジ補完です。
 
 | 対象 | 算定できない理由 |
 |---|---|
-| Auto classifierの1回ごとの正確な料金 | classifier専用requestをローカルtranscript/OTelで識別できず、親requestのtoken/cache列とも対応付けられない |
-| Auto期間と通常期間の費用差のうちclassifier起因分 | classifier費を独立に観測できないため、観測された費用差をclassifierへ帰属できない。相関として読むに留める |
+| Auto判定そのもののトークン費（課金対象かどうかを含む） | 判定に対応するrequestをローカルtranscript/OTelで識別できず、親requestのtoken/cache列とも対応付けられない。「独立requestとして発生していない」のか「発生しているが両ソースに計器が無い」のかを区別できないため、0円とも見積り値とも扱わない |
+| Auto期間と通常期間の費用差のうちAuto判定に起因する分 | 判定の費用を独立に観測できないため、観測された費用差を判定へ帰属できない。相関として読むに留める |
 | 完全欠落した中断の正確なinput/output | usageの原記録が存在しない |
 | API error・途中切断の正確な請求額 | 部分処理が請求されたかをローカル情報だけでは判断できない |
 | OTel-only requestのrequest単位の地域・server tool | OTelに属性がなければ日次集計から個別requestへ逆配分できない |
