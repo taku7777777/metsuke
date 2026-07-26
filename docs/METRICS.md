@@ -231,12 +231,19 @@
 - **取得済み（実測で確認）**: `claude_code.tool_decision`からaccept/reject・source・tool_sourceを
   取得する。2026-07-27の実データで68件を取り込み、`tool_use_id`による`tool_call`への結合率は
   68/68=100%。これにより判定回数という分母が得られる。
+- **Autoの拒否も観測済み（2026-07-27）**: Autoの安全判定によるツール実行拒否3件を捕捉した。
+  いずれも`decision='reject'` / `source='config'` / `tool_source='builtin'`で、拒否された
+  ツール呼び出しと1対1で対応。**Autoが安全側に倒れた回数は`decision='reject'`で数える。**
+- **罠（`source`は判定結果ではない）**: 拒否3件の`source`は`config`で、自動承認179件と同じ値。
+  `source`は「どの規則が判定したか」であって「許可か拒否か」ではない。`source`で絞ると拒否を
+  取りこぼす。
 - **未観測（コードは実装済み・発火の確認待ち）**: `claude_code.permission_mode_changed`からの
   from/to mode・trigger補完は、モード遷移が発生していないため**まだ1行も観測できていない**。
   属性名は公式仕様に依拠しており、実物で確認していない。derive条件は`session_id`と非空の`to_mode`
   だけを必須にして残りをNULL許容にしてあるが、**属性名そのものが違えば0行のまま無言で失敗する**。
   初回のモード遷移で `SELECT * FROM permission_mode_event WHERE src='otel'` を確認すること。
-  `trigger='auto_gate_denied'` の観測可否はこの確認に依存する。
+  ただし**Autoの拒否回数を知るためにこのeventを待つ必要はない** —— `tool_decision`の`reject`は
+  ツール呼び出し単位で、`trigger='auto_gate_denied'`（モード単位）より粒度が細かい。
 - **金額は得られない**: いずれの判定イベントにもトークン列は無い。**分母は得られても金額は
   得られない。**
 

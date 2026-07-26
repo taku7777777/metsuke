@@ -286,9 +286,27 @@ input / output / cache read / cache write と server toolです。
 拒否率が読めます。実測では`AskUserQuestion`だけが`source=user_temporary`となり、Auto中でも
 人間の介在が要ったツールを識別できました。
 
+**Autoが拒否した瞬間も観測できます。** 2026-07-27に、Autoの安全判定がツール実行を3回拒否した
+事象を捕捉しました。いずれも`decision='reject'` / `source='config'` / `tool_source='builtin'`で、
+拒否された3回のツール呼び出しと時刻が1対1で対応しています。
+
+```text
+tool_name  decision  source  時刻
+Bash       reject    config  2026-07-27 07:34:56
+Bash       reject    config  2026-07-27 07:35:36
+Bash       reject    config  2026-07-27 07:36:27
+```
+
+ここで注意すべきは、**`source`ではなく`decision`が判定結果を持つ**ことです。拒否された3件の
+`source`は`config`で、自動承認された179件の`source`と同じ値です。`source`は「どの規則が判定したか」
+であって「許可したか拒否したか」ではありません。Autoの拒否を数えるときは`decision='reject'`で
+絞ります。
+
 `permission_mode_changed`のほうは、取り込みコードはありますがモード遷移が発生しておらず
-**まだ1行も観測できていません。** 属性名は公式仕様に依拠しており実物で確認していないため、
-Autoが安全側に倒れた回数（`trigger: auto_gate_denied`）が実際に読めるかどうかは未確定です。
+**まだ1行も観測できていません**（属性名は公式仕様に依拠しており実物で未確認）。ただし
+**Autoが安全側に倒れた回数を知るためにこのeventを待つ必要はありません。** `tool_decision`の
+`reject`はツール呼び出し単位で出るので、`permission_mode_changed`の`trigger: auto_gate_denied`
+（モード単位）より粒度が細かく、拒否されたツールを直接特定できます。
 
 ただし**これらのeventにトークン列は無く、金額は得られません。** 分母は得られても、
 「その判定にいくらかかったか」は上記のとおり依然として測れません。取り込みで解決したのは
