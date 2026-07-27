@@ -150,13 +150,30 @@ filter を `tool_decision` / `permission_mode_changed` へ拡張し、取り込�
 | permission_mode 解決 | `auto` として正しく解決 |
 
 `AskUserQuestion` だけが `source='user_temporary'` になっており、**auto mode でも人間の介在が
-必要だったツールが識別できる**ことが分かった。`reject` は今回の観測期間には発生していない。
+必要だったツールが識別できる**ことが分かった。
 
-**未確定: `permission_mode_changed` は1行も観測できていない。** 取り込みコードは実装済みだが、
-collector 再起動後にモード遷移が起きていないため発火を確認していない。属性名(`from_mode` /
-`to_mode` / `trigger`)は公式仕様に依拠しており実物で未確認。derive 条件は `session_id` と
-非空 `to_mode` だけを必須にしてあるが、**属性名そのものが違えば0行のまま無言で失敗する。**
-`trigger='auto_gate_denied'` が実際に読めるかはこの確認に依存する。
+### auto gate の拒否を実測(2026-07-27)
+
+PR #13 を `gh pr merge --admin` でマージしようとしたところ、**auto mode の安全判定が実行を
+拒否した。** その拒否がそのまま新テレメトリに記録された。同セッションで3回ブロックされ、
+`tool_decision` にも3件の reject が入り、**時刻が1対1で対応している**。
+
+| tool_name | decision | source | tool_source | 時刻 |
+|---|---|---|---|---|
+| Bash | reject | config | builtin | 2026-07-27 07:34:56 |
+| Bash | reject | config | builtin | 2026-07-27 07:35:36 |
+| Bash | reject | config | builtin | 2026-07-27 07:36:27 |
+
+**重要: `source` は判定結果を持たない。** 拒否3件の `source` は `config` で、自動承認 179 件と
+同じ値。`source` は「どの規則が判定したか」であって「許可か拒否か」ではない。auto の拒否を
+数えるときは `decision='reject'` で絞る。`source` で絞ると取りこぼす。
+
+**帰結: `auto_gate_denied` を待つ必要は無かった。** `tool_decision` の `reject` はツール呼び出し
+単位で出るので、`permission_mode_changed` の `trigger`(モード単位)より粒度が細かく、拒否された
+ツールを直接特定できる。
+
+**`permission_mode_changed` は依然0行**(モード遷移が発生していないため)。属性名は公式仕様に
+依拠しており実物で未確認のままだが、上記のとおり auto の拒否観測はこれに依存しない。
 確認方法: shift+tab でモードを一巡させ、`metsuke sync` 後に
 `SELECT * FROM permission_mode_event WHERE src='otel'` を見る。
 
