@@ -1,6 +1,6 @@
 # 08-FB — ローカルdashboard設計レビュー
 
-日付: 2026-07-21 / 対象: [ADR 0011](adr/0011-local-dashboard.md)・[08-dashboard.md](08-dashboard.md)・
+種別: 記録 / 日付: 2026-07-21 / 対象: [ADR 0011](adr/0011-local-dashboard.md)・[08-dashboard.md](08-dashboard.md)・
 [04-roadmap Stage 8](04-roadmap.md) / 方法: ドキュメント精読＋独立コンテキストでのコード実地照合
 （viewgen・ledger・trace_html・state・config・cli・tests・実台帳）
 
