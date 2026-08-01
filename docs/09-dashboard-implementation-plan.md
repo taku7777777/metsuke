@@ -3,7 +3,7 @@
 日付: 2026-07-21 / 状態: 実装着手可能
 
 設計の正は[ADR 0011](adr/0011-local-dashboard.md)と[08-dashboard](08-dashboard.md)、
-レビュー入力は[08-dashboard-fb](08-dashboard-fb.md)とする。本書は、確定した設計を安全に実装する
+レビュー入力は[08-dashboard-fb](records/08-dashboard-fb.md)とする。本書は、確定した設計を安全に実装する
 順序、変更境界、テスト、停止条件を定める。画面仕様を重複定義しない。
 
 ## 1. 固定済みの判断
