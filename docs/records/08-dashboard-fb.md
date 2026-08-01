@@ -1,8 +1,9 @@
 # 08-FB — ローカルdashboard設計レビュー
 
-種別: 記録 / 日付: 2026-07-21 / 対象: [ADR 0011](adr/0011-local-dashboard.md)・[08-dashboard.md](08-dashboard.md)・
-[04-roadmap Stage 8](04-roadmap.md) / 方法: ドキュメント精読＋独立コンテキストでのコード実地照合
+種別: 記録 / 日付: 2026-07-21 / 対象: [ADR 0011](../adr/0011-local-dashboard.md)・[08-dashboard.md](../08-dashboard.md)・
+[04-roadmap Stage 8](../04-roadmap.md) / 方法: ドキュメント精読＋独立コンテキストでのコード実地照合
 （viewgen・ledger・trace_html・state・config・cli・tests・実台帳）
+（2026-08-01 注記: artifact-policy 第7版の移行で `docs/records/` へ移動。本文中の相対リンクのみ機械的に修正 —— §6 の例外）
 
 ## 1. 総評
 
@@ -65,9 +66,9 @@ CLI/機械用として viewmodel から出せばよい。
 少なくとも 08 §16 の Phase 1 固定項目へ「**SSR-MPA vs 静的shell+JSON API の比較**」を追加し、
 「JS無効fallbackは目標か要件か」の曖昧さを確定すべき（両建ては最悪の選択肢）。
 
-**結末（2026-07-25）**: 当初はこの指摘どおりSSR-MPAを採用した（[08-dashboard.md](08-dashboard.md)
+**結末（2026-07-25）**: 当初はこの指摘どおりSSR-MPAを採用した（[08-dashboard.md](../08-dashboard.md)
 §17 S3）。その後、列ソート・ホバー強調・画面間遷移の摩擦と、5画面を同一期間フィルタで見比べる
-中核体験がMPAでは組めなかったため、[ADR 0012](adr/0012-dashboard-client-rendered.md)がクライアント
+中核体験がMPAでは組めなかったため、[ADR 0012](../adr/0012-dashboard-client-rendered.md)がクライアント
 描画(v2)へ主入口を移し、この指摘が推奨したMPA主体の結論を撤回した。
 
 ### S4. heartbeat × ブラウザのタブスロットリング × idle shutdown の相互作用が未定義
