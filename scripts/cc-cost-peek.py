@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import re
 import sys
 from collections import defaultdict
@@ -93,6 +94,26 @@ COMPONENTS = (
     ("cache_read", "cache read"),
     ("server_tool", "server tool"),
 )
+COMPONENT_LABELS = dict(COMPONENTS)
+COMPONENT_LABELS["cache_creation"] = "cache write"
+DOMINANT_COMPONENTS = (
+    ("cache_read", ("cache_read",)),
+    ("cache_creation", ("cache_w5m", "cache_w1h")),
+    ("output", ("output",)),
+    ("input", ("input",)),
+    ("server_tool", ("server_tool",)),
+)
+COUNT_BANDS = (
+    (50, "<50"),
+    (200, "50-199"),
+    (500, "200-499"),
+    (None, "500+"),
+)
+SHARE_CARD_DAYS = 7
+RALLY_MIN_PROMPTS = 30
+TAIL_TOP_N = 5
+PROMPT_ID_MISSING_DEGRADE_PCT = 5.0
+DAYS_DEFAULT = object()
 
 
 def _number(value: Any) -> int:
@@ -412,11 +433,328 @@ def _nullable_sum(values: Iterable[Optional[float]]) -> Optional[float]:
 def _dominant(costs: Dict[str, Optional[float]]) -> Tuple[str, Optional[float]]:
     if any(value is None for value in costs.values()):
         return "判定不能（未知モデル）", None
-    total = sum(value or 0.0 for value in costs.values())
+    grouped = dict(
+        (name, sum(costs[key] or 0.0 for key in keys))
+        for name, keys in DOMINANT_COMPONENTS
+    )
+    total = sum(grouped.values())
     if total <= 0:
         return "該当なし", 0.0
-    name = max(costs, key=lambda key: costs[key] or 0.0)
-    return name, (costs[name] or 0.0) * 100.0 / total
+    name = max(
+        DOMINANT_COMPONENTS,
+        key=lambda component: grouped[component[0]],
+    )[0]
+    return name, grouped[name] * 100.0 / total
+
+
+def _count_band(count: int) -> str:
+    for upper, label in COUNT_BANDS:
+        if upper is None or count < upper:
+            return label
+    raise AssertionError("count band is incomplete")
+
+
+def _nearest_rank(values: List[int], percentile: float) -> Optional[int]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = max(1, int(math.ceil(len(ordered) * percentile)))
+    return ordered[min(rank, len(ordered)) - 1]
+
+
+def _share_window(
+    now: Optional[dt.datetime] = None,
+) -> Tuple[dt.datetime, dt.datetime, dt.date, dt.date, int]:
+    if now is None:
+        local_now = dt.datetime.now().astimezone()
+        today = local_now.date()
+        start_local = dt.datetime.combine(
+            today - dt.timedelta(days=SHARE_CARD_DAYS), dt.time.min
+        ).astimezone()
+        end_local = dt.datetime.combine(today, dt.time.min).astimezone()
+    else:
+        if now.tzinfo is None:
+            local_now = now.astimezone()
+        else:
+            local_now = now
+        today = local_now.date()
+        start_local = dt.datetime.combine(
+            today - dt.timedelta(days=SHARE_CARD_DAYS),
+            dt.time.min,
+            tzinfo=local_now.tzinfo,
+        )
+        end_local = dt.datetime.combine(
+            today, dt.time.min, tzinfo=local_now.tzinfo
+        )
+    offset = local_now.utcoffset() or dt.timedelta(0)
+    return (
+        start_local.astimezone(dt.timezone.utc),
+        end_local.astimezone(dt.timezone.utc),
+        today - dt.timedelta(days=SHARE_CARD_DAYS),
+        today - dt.timedelta(days=1),
+        int(offset.total_seconds() / 60),
+    )
+
+
+def _share_pct(numerator: float, denominator: float) -> Optional[float]:
+    if denominator == 0:
+        return None
+    return numerator * 100.0 / denominator
+
+
+def _model_families() -> Tuple[str, ...]:
+    # 外部の--pricesから任意文字列を持ち込まず、同梱表だけを閉じたenumの源にする。
+    families = []
+    for row in PRICE_DATA["models"]:
+        model = row["model"]
+        family = model[len("claude-"):] if model.startswith("claude-") else model
+        if family not in families:
+            families.append(family)
+    return tuple(families)
+
+
+def _model_family(model: Optional[str]) -> str:
+    if model and model.startswith("claude-"):
+        family = model[len("claude-"):]
+        if family in _model_families():
+            return family
+    return "other"
+
+
+def build_share_card(
+    scan: Dict[str, Any],
+    prices: Dict[str, Any],
+    now: Optional[dt.datetime] = None,
+) -> Dict[str, Any]:
+    start, end, start_date, end_date, offset_minutes = _share_window(now)
+    selected = []
+    previous_timestamps = {}
+    for original in scan["requests"]:
+        timestamp = original["timestamp"]
+        if timestamp is None or timestamp >= end or original["synthetic"]:
+            continue
+        if timestamp < start:
+            previous = previous_timestamps.get(original["lineage"])
+            if previous is None or timestamp > previous:
+                previous_timestamps[original["lineage"]] = timestamp
+            continue
+        request = dict(original)
+        request["items"] = request_items(request, prices)
+        request["cost_usd"] = _nullable_sum(
+            item["cost_usd"] for item in request["items"]
+        )
+        request["effective_input"] = sum(
+            item["effective_input"] for item in request["items"]
+        )
+        selected.append(request)
+
+    component_costs = dict((name, 0.0) for name, _label in COMPONENTS)
+    model_costs = dict((family, 0.0) for family in _model_families())
+    model_costs["other"] = 0.0
+    known_total_cost = 0.0
+    unknown_requests = 0
+    for request in selected:
+        request_unknown = False
+        for item in request["items"]:
+            if item["unknown_model"]:
+                request_unknown = True
+                continue
+            item_cost = item["cost_usd"] or 0.0
+            known_total_cost += item_cost
+            family = _model_family(item["model"])
+            model_costs[family] += item_cost
+            for name, _label in COMPONENTS:
+                component_costs[name] += item["costs"][name] or 0.0
+        unknown_requests += int(request_unknown)
+
+    grouped_costs = dict(
+        (name, sum(component_costs[key] for key in keys))
+        for name, keys in DOMINANT_COMPONENTS
+    )
+    if known_total_cost:
+        dominant_term = max(
+            DOMINANT_COMPONENTS,
+            key=lambda component: grouped_costs[component[0]],
+        )[0]
+        dominant_share = _share_pct(
+            grouped_costs[dominant_term], known_total_cost
+        )
+    else:
+        dominant_term = None
+        dominant_share = None
+
+    main_requests = [request for request in selected if not request["is_subagent"]]
+    prompt_groups = defaultdict(list)
+    for request in main_requests:
+        prompt_id = request.get("prompt_id")
+        if prompt_id:
+            prompt_groups[str(prompt_id)].append(request)
+    rally_values = [len(requests) for requests in prompt_groups.values()]
+    missing_prompt_ids = sum(
+        int(not request.get("prompt_id")) for request in selected
+    )
+    missing_prompt_share = _share_pct(missing_prompt_ids, len(selected))
+    degraded = []
+    if (
+        missing_prompt_share is not None
+        and missing_prompt_share > PROMPT_ID_MISSING_DEGRADE_PCT
+    ) or len(prompt_groups) < RALLY_MIN_PROMPTS:
+        rally = {"p50": None, "p90": None}
+        degraded.append("rally")
+    else:
+        rally = {
+            "p50": _nearest_rank(rally_values, 0.50),
+            "p90": _nearest_rank(rally_values, 0.90),
+        }
+
+    tail_prompt_costs = defaultdict(float)
+    for request in selected:
+        prompt_id = request.get("prompt_id")
+        if not prompt_id:
+            continue
+        prompt_key = str(prompt_id)
+        tail_prompt_costs[prompt_key] += sum(
+            item["cost_usd"] or 0.0
+            for item in request["items"]
+            if item["cost_usd"] is not None
+        )
+    tail_degraded = (
+        missing_prompt_share is not None
+        and missing_prompt_share > PROMPT_ID_MISSING_DEGRADE_PCT
+    ) or len(tail_prompt_costs) < RALLY_MIN_PROMPTS
+    if tail_degraded:
+        tail_share = None
+        degraded.append("tail")
+    else:
+        tail_costs = sorted(tail_prompt_costs.values(), reverse=True)
+        tail_share = _share_pct(
+            sum(tail_costs[:TAIL_TOP_N]), sum(tail_costs)
+        )
+
+    bucket_keys = ("under_5m", "5_to_60m", "over_60m")
+    buckets = dict(
+        (key, {"cache_write": 0, "prefix": 0, "effective_input": 0.0})
+        for key in bucket_keys
+    )
+    by_lineage = defaultdict(list)
+    for request in selected:
+        by_lineage[request["lineage"]].append(request)
+    for requests in by_lineage.values():
+        requests.sort(key=lambda request: (request["timestamp"], request["sequence"]))
+        previous = previous_timestamps.get(requests[0]["lineage"])
+        for request in requests:
+            if previous is None:
+                previous = request["timestamp"]
+                continue
+            gap_seconds = (request["timestamp"] - previous).total_seconds()
+            previous = request["timestamp"]
+            if gap_seconds < 300:
+                key = "under_5m"
+            elif gap_seconds <= 3600:
+                key = "5_to_60m"
+            else:
+                key = "over_60m"
+            for item in request["items"]:
+                tokens = item["tokens"]
+                creation = tokens["cache_w5m"] + tokens["cache_w1h"]
+                buckets[key]["cache_write"] += creation
+                buckets[key]["prefix"] += (
+                    tokens["input"] + tokens["cache_read"] + creation
+                )
+                buckets[key]["effective_input"] += item["effective_input"]
+
+    total_effective = sum(request["effective_input"] for request in selected)
+    main_over_200k = 0
+    for request in main_requests:
+        tokens = request["items"][0]["tokens"]
+        prefix = (
+            tokens["input"]
+            + tokens["cache_read"]
+            + tokens["cache_w5m"]
+            + tokens["cache_w1h"]
+        )
+        main_over_200k += int(prefix > 200000)
+
+    subagent_requests = sum(int(request["is_subagent"]) for request in selected)
+    subagent_known_cost = sum(
+        item["cost_usd"] or 0.0
+        for request in selected
+        if request["is_subagent"]
+        for item in request["items"]
+        if item["cost_usd"] is not None
+    )
+    sessions = set(
+        request["session_id"] for request in selected if request["session_id"]
+    )
+    cost_share_order = (
+        "input", "output", "cache_creation", "cache_read", "server_tool"
+    )
+    return {
+        "schema_version": "share-card/1",
+        "window": {
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "days": SHARE_CARD_DAYS,
+            "tz_offset_minutes": offset_minutes,
+        },
+        "counts_band": {
+            "prompts": _count_band(len(prompt_groups)),
+            "requests": _count_band(len(selected)),
+            "sessions": _count_band(len(sessions)),
+        },
+        "dominant": {"term": dominant_term, "share_pct": dominant_share},
+        "cost_share_pct": dict(
+            (name, _share_pct(grouped_costs[name], known_total_cost))
+            for name in cost_share_order
+        ),
+        "model_cost_share_pct": dict(
+            (name, _share_pct(cost, known_total_cost))
+            for name, cost in model_costs.items()
+        ),
+        "gap": {
+            "under_5m": {
+                "rewrite_rate_pct": _share_pct(
+                    buckets["under_5m"]["cache_write"],
+                    buckets["under_5m"]["prefix"],
+                )
+            },
+            "5_to_60m": {
+                "rewrite_rate_pct": _share_pct(
+                    buckets["5_to_60m"]["cache_write"],
+                    buckets["5_to_60m"]["prefix"],
+                )
+            },
+            "over_60m": {
+                "rewrite_rate_pct": _share_pct(
+                    buckets["over_60m"]["cache_write"],
+                    buckets["over_60m"]["prefix"],
+                )
+            },
+            "over_60_effective_share_pct": _share_pct(
+                buckets["over_60m"]["effective_input"], total_effective
+            ),
+        },
+        "context": {
+            "over_200k_prefix_share_pct": _share_pct(
+                main_over_200k, len(main_requests)
+            )
+        },
+        "subagent": {
+            "request_share_pct": _share_pct(subagent_requests, len(selected)),
+            "cost_share_pct": _share_pct(subagent_known_cost, known_total_cost),
+        },
+        "rally": rally,
+        "tail": {"top5_cost_share_pct": tail_share},
+        "data_quality": {
+            "prompt_id_missing_request_share_pct": missing_prompt_share,
+            "subagent_requests_detected": bool(subagent_requests),
+            "unknown_model_share_pct": _share_pct(
+                unknown_requests, len(selected)
+            ),
+            "json_parse_failures": scan["parse_failures"],
+            "degraded": degraded,
+        },
+    }
 
 
 def analyze(
@@ -756,7 +1094,7 @@ def render_text(report: Dict[str, Any]) -> str:
     lines.append(
         "  支配費目: %s%s"
         % (
-            dict(COMPONENTS).get(b["dominant"], b["dominant"]),
+            COMPONENT_LABELS.get(b["dominant"], b["dominant"]),
             " (%0.1f%%)" % b["dominant_share_pct"]
             if b["dominant_share_pct"] is not None else "",
         )
@@ -774,7 +1112,7 @@ def render_text(report: Dict[str, Any]) -> str:
                 _local_time(row["timestamp"]),
                 row["request_count"],
                 _fmt_usd(row["cost_usd"]),
-                dict(COMPONENTS).get(row["dominant"], row["dominant"]),
+                COMPONENT_LABELS.get(row["dominant"], row["dominant"]),
                 row["body"],
             )
         )
@@ -801,7 +1139,7 @@ def render_text(report: Dict[str, Any]) -> str:
         "  60分超バケットの実効入力は全体の %0.1f%%"
         % d["over_60_effective_share_pct"]
     )
-    dominant = dict(COMPONENTS).get(e["dominant"], e["dominant"])
+    dominant = COMPONENT_LABELS.get(e["dominant"], e["dominant"])
     if e["dominant_share_pct"] is not None:
         dominant += " (%0.1f%%)" % e["dominant_share_pct"]
     cost_share = _fmt_pct(e["subagent_cost_share_pct"])
@@ -839,7 +1177,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog="ファイル書込・ネットワーク送信は行いません。",
     )
-    parser.add_argument("--days", type=int, default=14, help="直近の日数（既定: 14）")
+    parser.add_argument(
+        "--days", type=int, default=DAYS_DEFAULT, help="直近の日数（既定: 14）"
+    )
     parser.add_argument("--top", type=int, default=5, help="高額プロンプト件数（既定: 5）")
     parser.add_argument(
         "--redact",
@@ -850,6 +1190,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--json", action="store_true", help="機械可読JSONで出力")
+    parser.add_argument(
+        "--share-card",
+        action="store_true",
+        help="昨日までの完結した7日を共有用JSONで出力",
+    )
     parser.add_argument(
         "--dir",
         type=Path,
@@ -867,7 +1212,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.days <= 0:
+    if args.share_card and args.days is not DAYS_DEFAULT:
+        parser.error("--share-card と --days は同時に指定できません")
+    if args.share_card and args.json:
+        parser.error("--share-card と --json は同時に指定できません")
+    days = 14 if args.days is DAYS_DEFAULT else args.days
+    if days <= 0:
         parser.error("--days は1以上を指定してください")
     if args.top < 0:
         parser.error("--top は0以上を指定してください")
@@ -883,7 +1233,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print("読み取りに失敗しました: %s" % error, file=sys.stderr)
         return 1
-    report = analyze(scan, prices, args.days, args.top, args.redact)
+    if args.share_card:
+        card = build_share_card(scan, prices)
+        print(json.dumps(card, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0
+    report = analyze(scan, prices, days, args.top, args.redact)
     if report["A"]["requests"] == 0:
         message = (
             "対象期間内にrequestがありません。`--days` を伸ばして再実行してください。"
