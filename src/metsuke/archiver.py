@@ -163,6 +163,28 @@ def _iter_source_files(src: Path):
             yield p
 
 
+def _iter_extra_source_files(src: Path):
+    for p in src.glob("**/projects/*/*.jsonl"):
+        if p.is_file():
+            yield p
+
+
+def _iter_run_source_files(src: Path | None):
+    if src is not None:
+        for path in _iter_source_files(src):
+            yield path, str(path.relative_to(src))
+        return
+
+    primary, *extras = config.source_dirs()
+    for path in _iter_source_files(primary):
+        yield path, str(path.relative_to(primary))
+    for extra in extras:
+        for path in _iter_extra_source_files(extra):
+            # Extra roots may contain identical Claude project/session names.
+            # Keep their absolute source paths as stable, collision-free keys.
+            yield path, str(path.absolute())
+
+
 class _Lock:
     """O_EXCL lock file; stale locks (>2h) are broken."""
 
@@ -191,7 +213,6 @@ class _Lock:
 def run(src: Path | None = None) -> RunStats:
     """One archiver pass. Idempotent; safe to run any time."""
     config.ensure_dirs()
-    src = src or config.source_dir()
     stats = RunStats()
     cursors = _load_cursors()
     seq = 0
@@ -205,8 +226,7 @@ def run(src: Path | None = None) -> RunStats:
         manifest = open(config.manifest_path(), "a")
         with manifest:
             os.chmod(config.manifest_path(), config.FILE_MODE)
-            for f in _iter_source_files(src):
-                rel = str(f.relative_to(src))
+            for f, rel in _iter_run_source_files(src):
                 stats.files_seen += 1
                 try:
                     st = f.stat()

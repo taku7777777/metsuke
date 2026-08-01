@@ -209,6 +209,19 @@ def _config(items: list[dict]) -> None:
     except (OSError, ValueError) as exc:
         _item(items, "central_config", "fail", "invalid", str(exc))
 
+    try:
+        extra = config.value("METSUKE_SOURCE_EXTRA", "") or ""
+        _item(
+            items,
+            "source_extra",
+            "ok",
+            extra or "unset",
+            "optional; missing roots are allowed",
+        )
+    except (OSError, ValueError):
+        # central_config already reports an invalid configuration above.
+        pass
+
 
 def _manifest(items: list[dict]) -> None:
     path = config.manifest_path()

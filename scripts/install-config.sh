@@ -24,6 +24,7 @@ except FileNotFoundError:
 defaults = {
     "METSUKE_HOME": str(pathlib.Path.home() / ".metsuke"),
     "METSUKE_SOURCE": str(pathlib.Path.home() / ".claude" / "projects"),
+    "METSUKE_SOURCE_EXTRA": "",
     "METSUKE_BUDGET_DAY": None,
     "METSUKE_BUDGET_WEEK": None,
     "METSUKE_BUDGET_MONTH": None,

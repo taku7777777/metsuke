@@ -18,6 +18,7 @@ FILE_MODE = 0o600
 CONFIG_KEYS = (
     "METSUKE_HOME",
     "METSUKE_SOURCE",
+    "METSUKE_SOURCE_EXTRA",
     "METSUKE_BUDGET_DAY",
     "METSUKE_BUDGET_WEEK",
     "METSUKE_BUDGET_MONTH",
@@ -136,6 +137,11 @@ def home() -> Path:
 
 def source_dir() -> Path:
     return Path(value("METSUKE_SOURCE", str(Path.home() / ".claude" / "projects")))
+
+
+def source_dirs() -> list[Path]:
+    extras = value("METSUKE_SOURCE_EXTRA", "") or ""
+    return [source_dir(), *(Path(item) for item in extras.split(os.pathsep) if item)]
 
 
 def archive_dir() -> Path:

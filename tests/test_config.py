@@ -1,11 +1,12 @@
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from metsuke import cli, config, ledger, state
+from metsuke import cli, config, doctor, ledger, state
 
 
 ROOT = Path(__file__).parents[1]
@@ -38,6 +39,42 @@ def test_central_config_and_explicit_env_precedence(tmp_path, monkeypatch):
     assert config.float_value("METSUKE_BUDGET_DAY", 150) == 42
     monkeypatch.setenv("METSUKE_HOME", str(tmp_path / "override"))
     assert config.home() == tmp_path / "override"
+
+
+def test_source_dirs_adds_colon_separated_extras(tmp_path, monkeypatch):
+    primary = tmp_path / "primary"
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    monkeypatch.setenv("METSUKE_SOURCE", str(primary))
+    monkeypatch.delenv("METSUKE_SOURCE_EXTRA", raising=False)
+    assert config.source_dirs() == [primary]
+
+    monkeypatch.setenv(
+        "METSUKE_SOURCE_EXTRA",
+        os.pathsep.join((str(first), "", str(second))),
+    )
+    assert config.source_dirs() == [primary, first, second]
+
+
+def test_doctor_displays_missing_optional_extra_source(tmp_path, monkeypatch):
+    user_home = tmp_path / "user"
+    user_home.mkdir()
+    extra = tmp_path / "not-created"
+    central = _central(
+        user_home,
+        f"METSUKE_HOME={tmp_path / 'data'}\n"
+        f"METSUKE_SOURCE={tmp_path / 'source'}\n"
+        f"METSUKE_SOURCE_EXTRA={extra}\n",
+    )
+    monkeypatch.setenv("METSUKE_CONFIG", str(central))
+    items = []
+
+    doctor._config(items)
+
+    assert next(item for item in items if item["check_name"] == "central_config")["status"] == "ok"
+    source_extra = next(item for item in items if item["check_name"] == "source_extra")
+    assert source_extra["status"] == "ok"
+    assert source_extra["value"] == str(extra)
 
 
 def test_state_uses_runtime_central_budget(tmp_path, monkeypatch):
@@ -102,6 +139,7 @@ def test_install_config_migrates_claude_env_once(tmp_path):
     assert "METSUKE_CONTEXT_CRIT_TOKENS=500000" in content
     assert "METSUKE_RECEIPT_NOTIFY_ENABLED=0" in content
     assert "METSUKE_SOURCE=/old/source" in content
+    assert "METSUKE_SOURCE_EXTRA=" in content
     assert path.stat().st_mode & 0o777 == 0o600
     before = content
     settings.write_text(json.dumps({"env": {"METSUKE_BUDGET_DAY": "999"}}))

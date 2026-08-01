@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-from metsuke import archiver, config
+from metsuke import archiver, config, ingest, ledger
 
 
 @pytest.fixture()
@@ -128,3 +128,96 @@ def test_overlapping_archiver_is_quiet_skip(env):
     config.lock_path().write_text("other-pid")
     stats = archiver.run(env)
     assert stats.segments == 0 and stats.errors == []
+
+
+def test_unset_extra_source_keeps_primary_scan_and_relative_paths(env, monkeypatch):
+    transcript = env / "project" / "session.jsonl"
+    snapshot = env / "project" / "session" / "metadata.json"
+    _write(transcript, b'{"source":"primary"}\n')
+    _write(snapshot, b'{"source":"snapshot"}')
+    monkeypatch.delenv("METSUKE_SOURCE_EXTRA", raising=False)
+
+    stats = archiver.run()
+
+    assert stats.files_seen == 2
+    assert {entry["path"] for entry in archiver.manifest_entries()} == {
+        "project/session.jsonl",
+        "project/session/metadata.json",
+    }
+
+
+def test_extra_sources_only_archive_claude_transcript_layout(env, tmp_path, monkeypatch):
+    primary_transcript = env / "primary-project" / "primary-session.jsonl"
+    primary_snapshot = env / "primary-project" / "metadata.json"
+    extra = tmp_path / "seki-tasks"
+    transcript = (
+        extra
+        / "task-1"
+        / "log"
+        / "claude"
+        / "projects"
+        / "-work-mario"
+        / "extra-session.jsonl"
+    )
+    ignored = [
+        extra / "task-1" / "log" / "egress.jsonl",
+        extra / "task-1" / "log" / "claude" / "projects" / "ledger.jsonl",
+        transcript.parent / "nested" / "agent.jsonl",
+    ]
+    _write(primary_transcript, b'{"source":"primary"}\n')
+    _write(primary_snapshot, b'{"source":"primary-snapshot"}')
+    _write(transcript, b'{"source":"extra"}\n')
+    for path in ignored:
+        _write(path, b'{"source":"ignored"}\n')
+    monkeypatch.setenv("METSUKE_SOURCE_EXTRA", str(extra))
+
+    stats = archiver.run()
+
+    entries = archiver.manifest_entries()
+    assert stats.files_seen == 3
+    assert {entry["path"] for entry in entries} == {
+        "primary-project/primary-session.jsonl",
+        "primary-project/metadata.json",
+        str(transcript.absolute()),
+    }
+    assert archiver.reconstruct(str(transcript.absolute())) == transcript.read_bytes()
+
+
+def test_extra_transcript_uses_parent_as_project_and_unique_state_key(
+    env, tmp_path, monkeypatch
+):
+    transcript = (
+        tmp_path
+        / "task-1"
+        / "log"
+        / "claude"
+        / "projects"
+        / "-work-mario"
+        / "session-1.jsonl"
+    )
+    record = {
+        "type": "user",
+        "sessionId": "session-1",
+        "timestamp": "2026-08-01T00:00:00Z",
+        "message": {"role": "user", "content": "hello"},
+    }
+    _write(transcript, (json.dumps(record) + "\n").encode())
+    monkeypatch.setenv("METSUKE_SOURCE_EXTRA", str(tmp_path))
+
+    archiver.run()
+    conn = ledger.connect()
+    ingest.run(conn)
+
+    assert ingest._path_context(str(transcript)) == {
+        "project": "-work-mario",
+        "agent_id": None,
+        "session_id": "session-1",
+    }
+    assert conn.execute(
+        "SELECT project FROM session WHERE session_id='session-1'"
+    ).fetchone()["project"] == "-work-mario"
+    states = conn.execute(
+        "SELECT raw_path FROM transcript_file_state"
+    ).fetchall()
+    assert [row["raw_path"] for row in states] == [str(transcript.absolute())]
+    conn.close()

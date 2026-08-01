@@ -118,8 +118,10 @@ def _ts(record: dict) -> float | None:
 
 def _path_context(rel: str) -> dict:
     """Derive project/session/agent identity from the archive-relative path."""
-    parts = Path(rel).parts
-    ctx = {"project": parts[0] if parts else None, "agent_id": None, "session_id": None}
+    path = Path(rel)
+    parts = path.parts
+    project = path.parent.name if path.is_absolute() else (parts[0] if parts else None)
+    ctx = {"project": project, "agent_id": None, "session_id": None}
     if "subagents" in parts:
         i = parts.index("subagents")
         ctx["session_id"] = parts[i - 1] if i >= 1 else None
@@ -127,8 +129,8 @@ def _path_context(rel: str) -> dict:
         m = re.match(r"agent-([0-9a-f]+)", stem)
         if m:
             ctx["agent_id"] = m.group(1)
-    elif len(parts) == 2 and parts[1].endswith(".jsonl"):
-        ctx["session_id"] = Path(parts[1]).stem
+    elif path.suffix == ".jsonl" and (path.is_absolute() or len(parts) == 2):
+        ctx["session_id"] = path.stem
     return ctx
 
 
