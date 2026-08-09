@@ -11,7 +11,18 @@ Layout:
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+
+PARSER_VERSION = 17
+_MODEL_DATE_SUFFIX = re.compile(r"-\d{8}$")
+
+
+def normalize_model(model: str | None) -> str | None:
+    if not model:
+        return None
+    return _MODEL_DATE_SUFFIX.sub("", model)
+
 
 DIR_MODE = 0o700
 FILE_MODE = 0o600
