@@ -1,0 +1,85 @@
+# 改善・洗練の実行計画
+
+日付: 2026-08-09
+上位: [review.md](review.md)(精査結果 P1〜P6)。本計画は各項目の実行方針と結果を記録する。
+
+## 実行方針の要約
+
+| # | 項目 | 方針 | 状態 |
+|---|---|---|---|
+| 1 | 未コミット差分のテーマ分割 | 当初 PR1/PR2/PR3 の3コミット化を試行 →(→ 下記1 で撤回)feature 1コミット+work 記録コミットへ squash | **完了**(`d152f38`・`a291998`) |
+| 2 | views.sql の provider 規約明文化 | 適所は 07-views.md でなく 02-data-model.md §4 と判断し「provider の扱い(ビュー規約)」節を追加 | **完了**(`330a593`) |
+| 3 | ingest.py derive 段切り出し | Codex(MCP)へ委譲。src/metsuke/derive.py へ機械的移動・挙動不変。ruff クリーン・全509テスト緑を独立検証 | **完了**(`c41dffa`) |
+| 4 | スコープ境界 ADR | docs/adr/0013 を「状態: 提案」で起草(採否はユーザー判断) | **起草済み・承認待ち**(`8cfe9d4`) |
+| 5 | Stage 7 実運用判定 | 実時間(〜2026-08-17)とユーザーの記録作業を要するため代行不能。準備状況を読み取り専用で点検し §5 へ記録 | **点検済み**(ブロッカー2件) |
+| 6a | hook_event 全文 UNIQUE の hash 化 | **見送り**。現行で実害なし・既存DBのマイグレーション/rebuild検証コスト > 便益。次にこの表を触る変更へ相乗りする | 見送り |
+| 6b | roadmap 完了 Stage の要約化 | **見送り**。受け入れ基準は当時の判断記録を兼ねており、圧縮先の容器選定(ADR/CHANGELOG)自体が文書方針の判断。単独の管理変更PRとして別途提案する | 見送り |
+
+撤回の記録(1): PR1/PR2/PR3 の3コミット化は worktree 検証で**各中間時点が緑にならず撤回**した。
+tests/fixtures/dashboard/ の golden が最終 viewmodel 出力を凍結しており、views.sql(PR1相当)を
+先に入れると旧 fixture と5件不一致になる。取込→導出→表示が golden で契約結合している以上、
+この feature は原子的に入れるのが正しい(テーマ分離の目的だった share-card との混在解消は達成)。
+教訓: **golden fixture は「分割コミットの各時点も緑」という粒度要求と両立しない**。
+分割PRにするなら fixture を各PR時点で再生成する運用が要る。
+
+補足(3): PARSER_VERSION と normalize_model は derive 側(_derive_otel の行刻印)でも必要で、
+ingest⇄derive の循環を避けるため config.py へ移した(ingest からの再インポートで外部参照は不変)。
+配置の意味的純度より循環回避を優先した判断。cli.py が独自の TASK_LABELS タプルを持つ重複は
+以前からの状態で、今回は触っていない(語彙の一元化は将来の候補)。
+
+## 1. コミット分割の設計
+
+分割線は codex 実装計画(plan.md)の PR 境界。views.sql は PR1/PR2 のハンクが混在する
+ためハンク分割せず、導出の土台としてコミットAへ置く(分割の誤爆リスク > 粒度の便益)。
+
+- **コミットA — codex: rollout 取込と単価仮定の土台**
+  config.py / archiver.py / ingest.py / codex_ingest.py(新規) / ledger.py / schema.sql /
+  views.sql / prices.json / cli.py(prices の is_assumed 表示) / doctor.py(codex_source 診断) /
+  conftest.py / test_codex_ingest.py(新規) / fixtures/codex/(新規) / test_ingest.py /
+  test_pricing.py / test_official_cost.py / test_config.py /
+  docs: 02-data-model.md, SCHEMA.md, PRICES.md, 01-architecture.md
+- **コミットB — codex: state.json と statusline へ provider 合算を通す**
+  state.py / test_state.py / test_hotpath.py / docs/03-interfaces.md / README.md
+- **コミットC — codex: dashboard・週次レポートへ provider 内訳を通す**
+  report.py / viewmodel/* / dashboard/routes.py / dashboard2/* / frontend/* /
+  scripts/gen_v2_fixture.py / fixtures/dashboard/* / test_report.py / test_viewmodel.py /
+  test_dashboard2.py / test_stage5.py / claude/analyst-prompt.md
+- 前置の work コミット: work/2026-08-03-codex-usage-ingest/(未追跡の検証記録)
+- 後置の work コミット: 本ディレクトリ(review.md・本計画・点検結果)
+
+検証: コミットA・Bの時点を `git worktree` で checkout し pytest 全実行。最終状態は
+本ツリーで全実行(実施済み 509 passed を再確認)。失敗時は reset --soft で組み直す。
+
+## 3. derive 切り出しの設計(Codex への依頼仕様)
+
+- 新規 `src/metsuke/derive.py` へ次を**無改変で移動**: _derive_nudges / _derive_judgments /
+  _derive_task_links / _derive_commits / _derive_otel / _derive_workflow_links /
+  _derive_prompt_attribution と、これらだけが使う私的ヘルパ(_quarantine_judgment /
+  _required / _commit_payload / _hook_prompt 等は使用箇所を確認して帰属)
+- ingest.py 側は import と呼び出しのみ。PARSER_VERSION・取込本体は ingest.py に残す
+- 公開シグネチャ・実行順・出力を変えない。受け入れ = 全テスト緑
+  (rebuild 決定性・増分==rebuild ハッシュ一致を含む)
+
+## 5. Stage 7 準備状況の点検結果(2026-08-09・読み取り専用)
+
+判定プロトコル(04-roadmap「4週間の実運用判定プロトコル」)の前提を実台帳で点検した。
+
+| 手順 | 前提 | 実測 | 判定 |
+|---|---|---|---|
+| 3 | nudge 観測率 | observability 49.4%(87件)。**ttl_prenotify は 30発中 観測0**(全件 rule_not_measured)。conversion 2.33%(43判定) | **観測率が先**(プロトコル明記どおり)。ttl_prenotify の観測述語が機能していない |
+| 4 | task outcome 付与率 80%以上 | **label_coverage_cost 0.20%**(直近4週・コスト加重)。task active なし | **未達(実質未運用)**。`metsuke task start/finish` の習慣が無いままでは手順4は成立しない |
+| 5 | ttl-review | continue_experiment(span 29d / active 29d)。expiry rebuild $377.32 = cache write の20.3%・$13.01/日 | 標本は充足。判定可能 |
+
+**結論**: 2026-08-17 の判定は、(a) ttl_prenotify の観測述語を直す、(b) task 記録を
+運用に載せる or 手順4を「task なしのマクロ比較」へ緩める判断をする、の2点を先に
+片付けないと形式的に完走できない。(b) はユーザーの運用判断。
+
+### 点検中の副次発見(要フォローアップ)
+
+1. **quarantine_7d = 3**: `ValueError('Codex session_meta id does not match rollout path')`。
+   Codex 取込が実運用で未知形状に遭遇している。quarantine 機構は設計どおり機能
+   (落とさず退避)。原因調査タスクを起こすべき。
+2. **ledger_freshness_openai = fail(約15時間)**: 散発利用の provider に対して
+   鮮度閾値が厳しすぎる可能性。単に Codex を15時間使っていないだけなら誤警報で、
+   ナッジ疲れ(05-risks)を招く。閾値の provider 別調整か「直近に利用実績がある
+   場合のみ監視」への変更を検討。
