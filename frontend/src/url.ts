@@ -15,6 +15,7 @@ export interface FilterEdit {
   from?: string;
   to?: string;
   project?: string | null;
+  provider?: string | null;
   limit?: number;
 }
 
@@ -105,6 +106,10 @@ export function buildQuery(view: string, base: RequestMeta, edit: FilterEdit): s
   const project = edit.project !== undefined ? edit.project : base.project;
   if (project) {
     pairs.push(["project", project]);
+  }
+  const provider = edit.provider !== undefined ? edit.provider : base.provider;
+  if (provider) {
+    pairs.push(["provider", provider]);
   }
   const limit = edit.limit !== undefined ? edit.limit : base.limit;
   if (limit !== 40) {

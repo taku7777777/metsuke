@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS request (
     cost_usd_sdk REAL,
     end_ts REAL,
     api_duration_ms REAL,
-    cache_wunknown_tok INTEGER DEFAULT 0
+    cache_wunknown_tok INTEGER DEFAULT 0,
+    provider TEXT DEFAULT 'anthropic',
+    reasoning_tok INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_request_ts ON request(ts);
 CREATE INDEX IF NOT EXISTS idx_request_prompt ON request(prompt_id);
@@ -129,7 +131,8 @@ CREATE TABLE IF NOT EXISTS session (
     git_branch TEXT,
     cc_version TEXT,
     first_ts REAL,
-    last_ts REAL
+    last_ts REAL,
+    provider TEXT DEFAULT 'anthropic'
 );
 
 CREATE TABLE IF NOT EXISTS regime_event (
@@ -169,6 +172,8 @@ CREATE TABLE IF NOT EXISTS price (
     fast_x  REAL,
     geo_us_x REAL,
     source_url TEXT,
+    is_assumed INTEGER NOT NULL DEFAULT 0,
+    assumption_note TEXT,
     PRIMARY KEY (model, valid_from)
 );
 
@@ -197,6 +202,18 @@ CREATE TABLE IF NOT EXISTS transcript_file_state (
     generation INTEGER NOT NULL,
     last_ts REAL,
     PRIMARY KEY (raw_path, generation)
+);
+
+-- Codex records carry model and prompt identity on records preceding token usage.
+-- This table carries values across archive segments; natural request IDs provide
+-- deduplication, so counters and previous totals deliberately do not live here.
+CREATE TABLE IF NOT EXISTS codex_thread_state (
+    thread_id TEXT PRIMARY KEY,
+    model TEXT,
+    effort TEXT,
+    approval_policy TEXT,
+    cwd TEXT,
+    prompt_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS meta (

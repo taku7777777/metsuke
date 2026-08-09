@@ -383,6 +383,11 @@ def test_intake_rules_and_cost(env):
         "req_CLOSED_NOTIFY", "req_ORPHAN", "req_WF1", "req_NULL",
     }
     assert reqs["req_A"]["output_tok"] == 50  # not 100 (duplicated usage not summed)
+    assert {row["provider"] for row in reqs.values()} == {"anthropic"}
+    assert all(row["reasoning_tok"] is None for row in reqs.values())
+    assert conn.execute(
+        "SELECT provider FROM session WHERE session_id='sess-1'"
+    ).fetchone()[0] == "anthropic"
     assert reqs["req_A"]["stop_reason"] == "tool_use"  # later record filled it
     assert reqs["req_A"]["end_ts"] == dt.datetime.fromisoformat(
         "2026-07-17T05:00:02+00:00"

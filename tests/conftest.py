@@ -9,6 +9,7 @@ for name in tuple(os.environ):
     if name.startswith("METSUKE_"):
         os.environ.pop(name)
 os.environ["METSUKE_CONFIG"] = str(Path(__file__).with_name(".nonexistent-config.env"))
+os.environ["METSUKE_CODEX_ENABLED"] = "0"
 
 
 # Server-owned state/trace-job pages carry no scripts or inline handlers.

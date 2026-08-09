@@ -64,6 +64,7 @@ export interface WindowModel {
   start: string;
   end: string;
   project: string | null;
+  provider: string | null;
   label: string;
 }
 
@@ -74,10 +75,13 @@ export interface OverviewModel {
   kpis: Kpi[];
   daily_costs: DailyCost[];
   cost_parts: CostPart[];
+  provider_costs: CostPart[];
   top_prompts: RankedPrompt[];
   top_sessions: RankedSession[];
   cache_rebuilds: CacheRebuild[];
   unknown_cost_request_count: number;
+  assumed_price_cost: Money;
+  assumed_price_models: string[];
 }
 
 export interface RequestMeta {
@@ -87,6 +91,7 @@ export interface RequestMeta {
   from: string;
   to: string;
   project: string | null;
+  provider: string | null;
   limit: number;
   order: string;
   canonical_query: string;

@@ -28,10 +28,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import archiver, config, ledger, official_cost
+from . import archiver, codex_ingest, config, ledger, official_cost
 from .redaction import REDACTION_VERSION, redact
 
-PARSER_VERSION = 16
+PARSER_VERSION = 17
 _MODEL_DATE_SUFFIX = re.compile(r"-\d{8}$")
 _ITERATION_KINDS = {"message", "advisor_message", "fallback_message"}
 _TASK_NOTIFICATION_HEAD = re.compile(
@@ -201,6 +201,11 @@ def run(conn=None, from_start: bool = False) -> IngestStats:
             continue
         if entry["kind"] == "otel":
             _ingest_otel(conn, entry, stats)
+            continue
+        if entry["kind"] == "codex":
+            codex_ingest.ingest_segment(
+                conn, entry, stats, known, parser_version=PARSER_VERSION
+            )
             continue
         if entry["kind"] == "snapshot" and entry["path"].endswith(".meta.json"):
             _ingest_meta_json(conn, entry, stats)

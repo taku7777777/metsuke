@@ -38,6 +38,7 @@ export function Rail({
         from: value("from"),
         to: value("to"),
         project: project === "" ? null : project,
+        provider: value("provider") || null,
         limit: Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : request.limit,
       }),
     );
@@ -56,6 +57,7 @@ export function Rail({
           {request.from} <span class="range-sep">→</span> {request.to}
         </p>
         {request.project ? <p class="window-proj">project: {request.project}</p> : null}
+        {request.provider ? <p class="window-proj">provider: {request.provider}</p> : null}
         {timezone ? <p class="window-tz">TZ {timezone}</p> : null}
       </div>
 
@@ -89,6 +91,14 @@ export function Rail({
         <label class="field">
           <span class="field-label">件数</span>
           <input type="number" name="limit" min={1} max={200} value={request.limit} />
+        </label>
+        <label class="field">
+          <span class="field-label">provider</span>
+          <select name="provider" value={request.provider ?? ""}>
+            <option value="">全て</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openai">OpenAI</option>
+          </select>
         </label>
         <button type="submit" class="apply">
           適用

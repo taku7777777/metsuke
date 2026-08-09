@@ -222,6 +222,34 @@ def _config(items: list[dict]) -> None:
         # central_config already reports an invalid configuration above.
         pass
 
+    try:
+        if not config.codex_enabled():
+            _item(
+                items,
+                "codex_source",
+                "skip",
+                "disabled",
+                "METSUKE_CODEX_ENABLED=0",
+            )
+            return
+        codex_source = config.codex_source_dir()
+        if not codex_source.is_dir():
+            _item(items, "codex_source", "warn", "missing", str(codex_source))
+            return
+        rollout_count = sum(
+            1 for candidate in codex_source.rglob("rollout-*.jsonl") if candidate.is_file()
+        )
+        _item(
+            items,
+            "codex_source",
+            "ok",
+            f"{rollout_count} rollout files",
+            str(codex_source),
+        )
+    except (OSError, ValueError):
+        # central_config already reports malformed values; retain a visible Codex item.
+        _item(items, "codex_source", "warn", "unable to check")
+
 
 def _manifest(items: list[dict]) -> None:
     path = config.manifest_path()

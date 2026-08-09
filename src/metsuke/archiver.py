@@ -169,6 +169,15 @@ def _iter_extra_source_files(src: Path):
             yield p
 
 
+def _iter_codex_source_files():
+    src = config.codex_source_dir()
+    if not config.codex_enabled() or not src.is_dir():
+        return
+    for path in src.glob("**/rollout-*.jsonl"):
+        if path.is_file():
+            yield path, f"__codex__/{path.relative_to(src)}"
+
+
 def _iter_run_source_files(src: Path | None):
     if src is not None:
         for path in _iter_source_files(src):
@@ -238,6 +247,18 @@ def run(src: Path | None = None) -> RunStats:
                     cursors[rel] = cur
                 except OSError as e:
                     stats.errors.append(f"{rel}: {e}")
+            if src is None:
+                for f, rel in _iter_codex_source_files():
+                    stats.files_seen += 1
+                    try:
+                        st = f.stat()
+                        cur = cursors.get(rel) or Cursor(inode=st.st_ino)
+                        seq = _archive_jsonl(
+                            f, rel, st, cur, manifest, stats, seq, kind="codex"
+                        )
+                        cursors[rel] = cur
+                    except OSError as e:
+                        stats.errors.append(f"{rel}: {e}")
             for f in sorted(config.otel_dir().glob("*.json")):
                 rel = f"__otel__/{f.name}"
                 stats.files_seen += 1

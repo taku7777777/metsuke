@@ -69,11 +69,17 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         ("end_ts", "REAL"),
         ("api_duration_ms", "REAL"),
         ("cache_wunknown_tok", "INTEGER DEFAULT 0"),
+        ("provider", "TEXT DEFAULT 'anthropic'"),
+        ("reasoning_tok", "INTEGER"),
     ):
         try:
             conn.execute(f"ALTER TABLE request ADD COLUMN {column} {kind}")
         except sqlite3.OperationalError:
             pass
+    try:
+        conn.execute("ALTER TABLE session ADD COLUMN provider TEXT DEFAULT 'anthropic'")
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute("ALTER TABLE agent ADD COLUMN workflow_run_id TEXT")
     except sqlite3.OperationalError:
@@ -90,10 +96,15 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
             )
         except sqlite3.OperationalError:
             pass
-    try:
-        conn.execute("ALTER TABLE price ADD COLUMN source_url TEXT")
-    except sqlite3.OperationalError:
-        pass
+    for column, kind in (
+        ("source_url", "TEXT"),
+        ("is_assumed", "INTEGER NOT NULL DEFAULT 0"),
+        ("assumption_note", "TEXT"),
+    ):
+        try:
+            conn.execute(f"ALTER TABLE price ADD COLUMN {column} {kind}")
+        except sqlite3.OperationalError:
+            pass
     _seed_prices(conn)
     conn.executescript(resources.files("metsuke").joinpath("views.sql").read_text())
     os.chmod(p, config.FILE_MODE)
@@ -169,8 +180,8 @@ def _seed_prices(conn: sqlite3.Connection) -> None:
             """INSERT INTO price
                (model, valid_from, valid_to, in_usd, out_usd,
                 cache_read_x, cache_w5m_x, cache_w1h_x, batch_x, fast_x, geo_us_x,
-                source_url)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                source_url,is_assumed,assumption_note)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(model,valid_from) DO UPDATE SET
                  valid_to=excluded.valid_to,
                  in_usd=excluded.in_usd,
@@ -181,7 +192,9 @@ def _seed_prices(conn: sqlite3.Connection) -> None:
                  batch_x=excluded.batch_x,
                  fast_x=excluded.fast_x,
                  geo_us_x=excluded.geo_us_x,
-                 source_url=excluded.source_url""",
+                 source_url=excluded.source_url,
+                 is_assumed=excluded.is_assumed,
+                 assumption_note=excluded.assumption_note""",
             (
                 m["model"],
                 m["valid_from"],
@@ -195,6 +208,8 @@ def _seed_prices(conn: sqlite3.Connection) -> None:
                 m.get("fast_x", d["fast_x"]),
                 m.get("geo_us_x", d["geo_us_x"]),
                 m.get("source_url", source_url),
+                int(bool(m.get("assumed", False))),
+                m.get("assumption"),
             ),
         )
     for tool in data.get("server_tools", []):

@@ -160,6 +160,39 @@ def test_today_notes_unknown_model_cost_excluded(tmp_path, monkeypatch, capsys):
     assert "未知モデル 1 requests のコストは合計に含まれていません" in output
 
 
+def test_today_marks_assumed_price_as_lower_bound(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,ts,provider,model,input_tok,output_tok,
+               cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source
+           ) VALUES ('review','s','s',?,'openai','codex-auto-review',
+                     1000000,0,0,0,0,0,'codex')""",
+        (time.time(),),
+    )
+    conn.commit()
+    conn.close()
+
+    assert report.today() == 0
+    output = capsys.readouterr().out
+    assert "仮定単価 codex-auto-review $0.20" in output
+    assert "最安の公開単価を当てた下限値" in output
+
+    assert report.today(as_json=True) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["assumed_pricing"] == {
+        "cost_usd": pytest.approx(0.2),
+        "models": ["codex-auto-review"],
+        "basis": "cheapest published tier; lower bound",
+    }
+
+    assert report.week() == 0
+    weekly = capsys.readouterr().out
+    assert "仮定単価 codex-auto-review $0.20" in weekly
+    assert "最安の公開単価を当てた下限値" in weekly
+
+
 @pytest.fixture()
 def trace_env(tmp_path, monkeypatch):
     home = tmp_path / "home"
@@ -628,9 +661,19 @@ def test_stage6_migration_column_order_matches_new_database(tmp_path, monkeypatc
     schema = resources.files("metsuke").joinpath("schema.sql").read_text()
     old.executescript(schema)
     for table, columns in (
-        ("request", ("end_ts", "api_duration_ms", "cache_wunknown_tok")),
-        ("tool_call", ("result_ts", "workflow_run_id")),
-        ("agent", ("workflow_run_id",)),
+            (
+                "request",
+                (
+                    "end_ts",
+                    "api_duration_ms",
+                    "cache_wunknown_tok",
+                    "provider",
+                    "reasoning_tok",
+                ),
+            ),
+            ("tool_call", ("result_ts", "workflow_run_id")),
+            ("agent", ("workflow_run_id",)),
+            ("session", ("provider",)),
     ):
         for column in columns:
             old.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
@@ -638,7 +681,7 @@ def test_stage6_migration_column_order_matches_new_database(tmp_path, monkeypatc
     old.close()
     migrated = ledger.connect(old_path)
     fresh = ledger.connect(tmp_path / "fresh.db")
-    for table in ("request", "tool_call", "agent"):
+    for table in ("request", "tool_call", "agent", "session"):
         migrated_names = [row[1] for row in migrated.execute(f"PRAGMA table_info({table})")]
         fresh_names = [row[1] for row in fresh.execute(f"PRAGMA table_info({table})")]
         assert migrated_names == fresh_names

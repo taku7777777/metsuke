@@ -251,6 +251,13 @@ function Cockpit({
           未知価格の request が {model.unknown_cost_request_count.toLocaleString()} 件あります。表示コストは下限値です。
         </div>
       ) : null}
+      {model.assumed_price_models.length > 0 ? (
+        <div class="warn-banner" role="status">
+          <span class="warn-mark" aria-hidden="true">⚠</span>
+          仮定単価（{model.assumed_price_models.join("、")}）由来 {model.assumed_price_cost.display} は、
+          最安の公開単価を当てた下限値です。
+        </div>
+      ) : null}
       {freshness.stale ? (
         <div class="stale-banner" role="status">
           <strong>台帳の取込が遅れています。</strong> 経過 {staleAge(freshness.age_seconds)}。過去データを表示しています。
@@ -274,6 +281,13 @@ function Cockpit({
           <h2 class="panel-title">費目構成</h2>
         </div>
         <Composition parts={model.cost_parts} />
+      </section>
+
+      <section class="panel panel-wide">
+        <div class="panel-head">
+          <h2 class="panel-title">provider内訳</h2>
+        </div>
+        <Composition parts={model.provider_costs} />
       </section>
 
       <div class="outlier-grid">

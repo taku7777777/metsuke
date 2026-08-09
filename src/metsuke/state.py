@@ -33,6 +33,35 @@ def _unknown_cost_count(conn, start: float, end: float) -> int:
     return int(row[0])
 
 
+def _provider_costs(conn, start: float, end: float) -> dict[str, dict[str, float | int]]:
+    rows = conn.execute(
+        """SELECT provider,COALESCE(SUM(cost_usd),0) cost_usd,COUNT(*) n_requests,
+                  SUM(cost_usd IS NULL AND is_synthetic=0) unknown_cost_requests
+           FROM v_request_cost WHERE ts>=? AND ts<? GROUP BY provider ORDER BY provider""",
+        (start, end),
+    )
+    return {
+        row["provider"]: {
+            "cost_usd": float(row["cost_usd"]),
+            "n_requests": int(row["n_requests"]),
+            "unknown_cost_requests": int(row["unknown_cost_requests"]),
+        }
+        for row in rows
+    }
+
+
+def _assumed_pricing(conn, start: float, end: float) -> tuple[float, list[str]]:
+    row = conn.execute(
+        """SELECT COALESCE(SUM(cost_usd),0) cost,
+                  GROUP_CONCAT(DISTINCT model) models
+           FROM v_request_cost
+           WHERE ts>=? AND ts<? AND is_assumed_price=1""",
+        (start, end),
+    ).fetchone()
+    models = sorted(row["models"].split(",")) if row["models"] else []
+    return float(row["cost"]), models
+
+
 def _day_bounds(day: dt.date) -> tuple[float, float]:
     start = dt.datetime.combine(day, dt.time.min).timestamp()
     return start, (dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min).timestamp())
@@ -62,6 +91,8 @@ def build(conn) -> dict:
     start, end = _day_bounds(today)
     today_cost, today_n = _cost(conn, start, end)
     today_unknown_cost_n = _unknown_cost_count(conn, start, end)
+    today_providers = _provider_costs(conn, start, end)
+    today_assumed_cost, today_assumed_models = _assumed_pricing(conn, start, end)
     burn_start = now - burn_window_s
     burn_cost, burn_n = _cost(conn, burn_start, now)
     burn_rate = burn_cost * 3600.0 / burn_window_s if burn_n > 0 else None
@@ -90,6 +121,10 @@ def build(conn) -> dict:
     ms, _ = _day_bounds(month_start)
     week_cost, _ = _cost(conn, ws, end)
     month_cost, _ = _cost(conn, ms, end)
+    week_providers = _provider_costs(conn, ws, end)
+    month_providers = _provider_costs(conn, ms, end)
+    week_assumed_cost, week_assumed_models = _assumed_pricing(conn, ws, end)
+    month_assumed_cost, month_assumed_models = _assumed_pricing(conn, ms, end)
     freshness = conn.execute("SELECT MAX(ts) FROM request").fetchone()[0]
     activity = conn.execute("SELECT MAX(ts) FROM hook_event").fetchone()[0]
     ingest_ts = conn.execute("SELECT MAX(ts) FROM ingest_log").fetchone()[0]
@@ -248,7 +283,7 @@ def build(conn) -> dict:
                 for row in recent_prompt_rows
             ],
         }
-    return {"generated_at": now, "freshness_ts": freshness, "stale": stale, "health": {"request_last_ts": freshness, "hook_last_ts": activity, "ingest_last_ts": ingest_ts, "last_sync_error": sync_error, "stale_reasons": reasons}, "thresholds": {"coldcache_min_usd": coldcache_min}, "today": {"date": today.isoformat(), "cost_usd": today_cost, "unknown_cost_requests": today_unknown_cost_n, "n_requests": today_n, "budget_usd": budget_day, "burn_rate_usd_h": burn_rate, "pace_ratio": pace, "landing_usd": landing}, "week": {"cost_usd": week_cost, "budget_usd": budget_week}, "month": {"cost_usd": month_cost, "budget_usd": budget_month}, "last_prompt": last_prompt, "sessions": sessions}
+    return {"generated_at": now, "freshness_ts": freshness, "stale": stale, "health": {"request_last_ts": freshness, "hook_last_ts": activity, "ingest_last_ts": ingest_ts, "last_sync_error": sync_error, "stale_reasons": reasons}, "thresholds": {"coldcache_min_usd": coldcache_min}, "today": {"date": today.isoformat(), "cost_usd": today_cost, "unknown_cost_requests": today_unknown_cost_n, "n_requests": today_n, "budget_usd": budget_day, "burn_rate_usd_h": burn_rate, "pace_ratio": pace, "landing_usd": landing, "providers": today_providers, "assumed_price_cost_usd": today_assumed_cost, "assumed_price_models": today_assumed_models}, "week": {"cost_usd": week_cost, "budget_usd": budget_week, "providers": week_providers, "assumed_price_cost_usd": week_assumed_cost, "assumed_price_models": week_assumed_models}, "month": {"cost_usd": month_cost, "budget_usd": budget_month, "providers": month_providers, "assumed_price_cost_usd": month_assumed_cost, "assumed_price_models": month_assumed_models}, "last_prompt": last_prompt, "sessions": sessions}
 
 
 def _notify(title: str, msg: str) -> dict[str, str]:

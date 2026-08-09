@@ -3,6 +3,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from metsuke import archiver, cli, ingest, ledger, state, trace_html
 
 
@@ -49,6 +51,54 @@ def test_state_write_includes_today_unknown_cost_requests(tmp_path, monkeypatch)
     assert result["today"]["unknown_cost_requests"] == 1
     persisted = json.loads((tmp_path / "state.json").read_text())
     assert persisted["today"]["unknown_cost_requests"] == 1
+    conn.close()
+
+
+def test_state_provider_breakdown_preserves_combined_total(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    now = time.time()
+    _request(conn, "claude", "s-claude", now, provider="anthropic")
+    _request(conn, "codex", "s-codex", now, model="gpt-5.6-sol", provider="openai")
+    _request(conn, "codex-unknown", "s-review", now, model="future-openai", provider="openai")
+
+    result = state.write(conn, notify=False)
+    known = conn.execute(
+        "SELECT SUM(cost_usd) FROM v_request_cost WHERE request_id IN ('claude','codex')"
+    ).fetchone()[0]
+
+    assert result["today"]["cost_usd"] == known
+    assert result["today"]["cost_usd"] == sum(
+        item["cost_usd"] for item in result["today"]["providers"].values()
+    )
+    assert result["today"]["providers"]["anthropic"]["n_requests"] == 1
+    assert result["today"]["providers"]["openai"] == {
+        "cost_usd": conn.execute(
+            "SELECT cost_usd FROM v_request_cost WHERE request_id='codex'"
+        ).fetchone()[0],
+        "n_requests": 2,
+        "unknown_cost_requests": 1,
+    }
+    assert result["today"]["unknown_cost_requests"] == 1
+    conn.close()
+
+
+def test_state_marks_assumed_price_cost_as_lower_bound_metadata(tmp_path, monkeypatch):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    _request(
+        conn,
+        "review",
+        "s-review",
+        time.time(),
+        model="codex-auto-review",
+        context=1_000_000,
+        provider="openai",
+    )
+    result = state.build(conn)
+    assert result["today"]["unknown_cost_requests"] == 0
+    assert result["today"]["assumed_price_cost_usd"] == pytest.approx(0.2)
+    assert result["today"]["assumed_price_models"] == ["codex-auto-review"]
     conn.close()
 
 
@@ -125,12 +175,21 @@ def test_state_detects_each_missing_source_and_persisted_sync_error(tmp_path, mo
     conn.close()
 
 
-def _request(conn, rid, sid, ts, model="claude-fable-5", context=100_000, cache_w1h=0):
+def _request(
+    conn,
+    rid,
+    sid,
+    ts,
+    model="claude-fable-5",
+    context=100_000,
+    cache_w1h=0,
+    provider="anthropic",
+):
     conn.execute(
         """INSERT INTO request(request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
-           cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
-           VALUES (?,?,?,?,?,?,0,0,0,?,0,'transcript')""",
-        (rid, sid, sid, ts, model, context, cache_w1h),
+           cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source,provider)
+           VALUES (?,?,?,?,?,?,0,0,0,?,0,'transcript',?)""",
+        (rid, sid, sid, ts, model, context, cache_w1h, provider),
     )
 
 

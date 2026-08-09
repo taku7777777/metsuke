@@ -11,14 +11,23 @@ def _stamp(value: str) -> float:
     return dt.datetime.fromisoformat(value).timestamp()
 
 
-def _request(conn, request_id, ts, model, *, speed=None, server_tool_use=None):
+def _request(
+    conn,
+    request_id,
+    ts,
+    model,
+    *,
+    speed=None,
+    server_tool_use=None,
+    provider="anthropic",
+):
     conn.execute(
         """INSERT INTO request
            (request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
             cache_read_tok,cache_w5m_tok,cache_w1h_tok,server_tool_use,speed,
-            is_synthetic,source)
-           VALUES (?,?,'s',?,?,1000000,0,0,0,0,?,?,0,'transcript')""",
-        (request_id, "s", ts, model, server_tool_use, speed),
+            is_synthetic,source,provider)
+           VALUES (?,?,'s',?,?,1000000,0,0,0,0,?,?,0,'transcript',?)""",
+        (request_id, "s", ts, model, server_tool_use, speed, provider),
     )
 
 
@@ -42,7 +51,28 @@ def test_current_scd2_prices_and_bundled_refresh(tmp_path, monkeypatch):
     ).fetchone()[0] == 1.1
     assert conn.execute(
         "SELECT value FROM meta WHERE key='bundled_price_version'"
-    ).fetchone()[0] == "2026-07-25"
+    ).fetchone()[0] == "2026-08-03.1"
+    codex = conn.execute(
+        """SELECT in_usd,out_usd,cache_read_x,cache_w5m_x,batch_x,fast_x,source_url
+           FROM price WHERE model='gpt-5.6-sol'"""
+    ).fetchone()
+    assert tuple(codex) == (
+        5.0,
+        30.0,
+        0.1,
+        1.25,
+        0.5,
+        2.0,
+        "https://developers.openai.com/api/docs/pricing",
+    )
+    assumed = conn.execute(
+        """SELECT in_usd,out_usd,cache_read_x,cache_w5m_x,is_assumed,
+                  assumption_note,source_url
+           FROM price WHERE model='codex-auto-review'"""
+    ).fetchone()
+    assert tuple(assumed[:5]) == (0.2, 1.2, 0.1, 1.25, 1)
+    assert "Lower bound only" in assumed["assumption_note"]
+    assert assumed["source_url"].endswith("#assumed-cheapest-tier")
     opus5 = conn.execute(
         """SELECT valid_from,in_usd,out_usd,cache_read_x,cache_w5m_x,cache_w1h_x,fast_x
            FROM price WHERE model='claude-opus-5'"""
@@ -148,6 +178,38 @@ def test_unpriced_server_tool_is_visible_in_health(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_assumed_price_and_missing_openai_cache_write_remain_visible_in_health(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    _request(
+        conn,
+        "review",
+        _stamp("2026-08-03T12:00:00+00:00"),
+        "codex-auto-review",
+        provider="openai",
+    )
+    assumed = conn.execute(
+        "SELECT * FROM v_health WHERE check_name='assumed_price_usage'"
+    ).fetchone()
+    missing_write = conn.execute(
+        "SELECT * FROM v_health WHERE check_name='openai_cache_write_missing'"
+    ).fetchone()
+    assert assumed["status"] == "warn"
+    assert assumed["value"] == "$0.20"
+    assert "codex-auto-review" in assumed["detail"]
+    assert missing_write["status"] == "warn"
+    assert missing_write["value"] == "0 tokens / 1 requests"
+
+    conn.execute("UPDATE request SET cache_w5m_tok=1 WHERE request_id='review'")
+    assert conn.execute(
+        """SELECT status FROM v_health
+           WHERE check_name='openai_cache_write_missing'"""
+    ).fetchone()[0] == "ok"
+    conn.close()
+
+
 def test_unpriced_nonmessage_iteration_fails_health_and_request_cost(
     tmp_path, monkeypatch
 ):
@@ -229,7 +291,7 @@ def test_prices_cli_reports_version_and_effective_rows(tmp_path, monkeypatch, ca
     assert cli.main(["prices", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["source"] == "bundled_file"
-    assert result["bundled_version"] == "2026-07-25"
+    assert result["bundled_version"] == "2026-08-03.1"
     assert result["range_status"]["status"] == "ok"
     current = {row["model"]: row for row in result["models"]}
     assert current["claude-sonnet-5"]["in_usd"] == 2.0

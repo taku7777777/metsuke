@@ -21,6 +21,7 @@ import pytest
 
 from metsuke import ledger
 from metsuke.dashboard import server
+from metsuke.dashboard.routes import InvalidDashboardRequest, canonical_query, resolve_query
 from metsuke.dashboard.db import connect_dashboard
 from metsuke.dashboard2 import web
 from metsuke.viewmodel import cache, dist, overview, period, prompt, session, trend
@@ -43,6 +44,18 @@ ASSETS = Path(server.__file__).resolve().parent.parent / "dashboard2" / "assets"
 _SCRIPT_OPEN = re.compile(rb"<script[^>]*>", re.IGNORECASE)
 _INLINE_HANDLER = re.compile(rb'\son\w+="', re.IGNORECASE)
 _SHELL_SCRIPT = b'<script src="/v2/app.js" defer>'
+
+
+def test_provider_filter_is_canonical_and_allowlisted():
+    request, _ = resolve_query(
+        "view=overview&from=2027-01-14&to=2027-01-14&provider=openai", TODAY
+    )
+    assert request.window.provider == "openai"
+    assert canonical_query(request).endswith("provider=openai")
+    with pytest.raises(InvalidDashboardRequest, match="invalid provider"):
+        resolve_query(
+            "view=overview&from=2027-01-14&to=2027-01-14&provider=other", TODAY
+        )
 
 
 def _assert_shell_csp_safe(body: bytes) -> None:
@@ -404,6 +417,7 @@ def test_v2_detail_api_json_matches_shared_viewmodel(
         "from": "2027-01-14",
         "to": "2027-01-14",
         "project": "auth-fixture",
+        "provider": None,
         "limit": 20,
         "order": "desc",
         "canonical_query": (

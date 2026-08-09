@@ -1,10 +1,12 @@
 # 02 — データモデル: 捕捉・永続化・導出
 
-## 1. 捕捉ソースと実地検証済みの事実（2026-07-27 実機調査）
+## 1. 捕捉ソースと実地検証済みの事実（2026-07-27〜2026-08-04 実機調査）
 
 | ソース | 検証済みの事実 | 役割 |
 |---|---|---|
 | **トランスクリプト** `~/.claude/projects/<proj>/<sid>.jsonl` | assistantレコードに `requestId`・`message.usage`（4種トークン＋ `cache_creation` の**5m/1h TTL別内訳**＋ `server_tool_use`・`service_tier`・`inference_geo`・`speed`）・`message.model` が存在。`parentUuid` ツリーは複数分岐を持つ。`version`・`gitBranch`・`cwd`・`promptId`・`slug` | **一次ソース** |
+| **Codex rollout** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `session_meta`・`turn_context`・`event_msg`を持ち、`token_count`の累積値と直近API呼出量、model/effort/approval policy、親threadを取得できる。パス由来thread IDを正典としてアーカイブする。Claude Codeの`cleanupPeriodDays`相当の自動削除設定・実装はconfig・バイナリ文字列とも見当たらず、手動の`codex delete`だけが確認できた。導入日の2026-07-16から20日分の日付ディレクトリは欠けなく残るが、長期保持は未確認。上流で削除されてもarchiverの退避分はmetsukeに残る | **Codexの一次ソース** |
+| **Codex OTel**（未採用） | 既定は無効で、`[otel] exporter = {otlp-http={endpoint=..., protocol=...}}`で有効化できる。`codex.sse_event`はmodel属性とトークン数を持ち、modelを持たないrolloutの`token_count`で必要な直前`turn_context`からの引き継ぎを省ける。`codex.api_request` / `codex.turn_ttft`はrolloutにないレイテンシを持つ。一方、`user.email` / `user.account_id`も乗るため、取り込むならcollector入口での属性除去が必須 | cache writeの解決にはならないため今回は未採用 |
 | 同 `<sid>/subagents/agent-<17hex>.jsonl` + `agent-*.meta.json` | 全レコード `isSidechain:true`＋`agentId`。meta.json の `toolUseId` が親の Task tool_use ブロック `id` と一致（**個体識別＋親子リンクが確定的**）。親側 user レコードの `toolUseResult` に子の合計 usage | サブエージェント系譜 |
 | 同 tool_use / tool_result | `tool_use.id` ↔ `tool_result.tool_use_id` の一致率100%＋`sourceToolAssistantUUID` で二重リンク | ツール往復の正確な連結 |
 | 同 中断・エラー | user レコード `interruptedMessageId`。中断時はusageを保持する群とassistant行自体が無い群があり、`stop_reason=null`のoutput_tokensはプレースホルダ → 入力側は部分捕捉・出力側は欠損。APIエラーは `<synthetic>` model＋`isApiErrorMessage`（usage全ゼロ） | 未計上の部分回収 |
@@ -70,7 +72,7 @@
 
 ```sql
 request(request_id PK, message_id, session_id, agent_id, lineage_id, prompt_id, ts,
-        model, input_tok, output_tok, cache_read_tok,
+        provider, model, input_tok, output_tok, reasoning_tok, cache_read_tok,
         cache_w5m_tok, cache_w1h_tok, cache_wunknown_tok, -- TTL別内訳＋TTL不明分（実在を確認済み）
         server_tool_use, service_tier, speed, geo,
         stop_reason, on_main_path, is_synthetic, is_interrupted,
@@ -88,6 +90,8 @@ tool_decision(tool_use_id PK, ts, session_id, prompt_id, tool_name, decision, so
 agent(agent_id PK, session_id, agent_type, parent_tool_use_id, spawn_depth, resolved_model,
       workflow_run_id)
 session(session_id PK, project, slug, git_branch, cc_version, first_ts, last_ts)
+codex_thread_state(thread_id PK, model, effort, approval_policy, cwd, prompt_id)
+          -- Codex取込時の値の持ち越しだけ。累積tokenや連番は持たない
 permission_mode_event(session_id, ts, mode, raw_path, ts_source, src, from_mode, change_trigger,
                       PK(session_id,ts,mode))
 hook_event(ts, kind, session_id, prompt_id, payload_json)  -- 待機時間・compaction時刻・context水位
@@ -135,9 +139,32 @@ Priority TierはCost APIの対象外で、code_executionとともに現行のtok
 
 ## 4. 導出（SQLビュー — git管理・保存しない）
 
+### Codex計測の限界
+
+- **cache writeは観測されていないが、記録漏れとは判定しない。** `cache_write_input_tokens`はCodex CLI 0.145.0で
+  新設され、0.144.5の2,538イベントと0.144.6の4,561イベントにはフィールド自体がない。0.145.0では
+  8,345イベント全件に存在するが全件0だった。さらに同一セッションのrolloutとCodex OTelを突合すると、
+  input 18,249・cached 11,008・output 7・total 18,256が完全一致し、cache writeも両経路とも0だった。
+  同じ応答で`cached_token_count=11008`とcache readは現に報告されているため報告経路自体は生きており、
+  cache writeの0はCodex CLIの記録漏れではなく上流の値である。[OpenAI prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching)は
+  GPT-5.6以降のcache writeをuncached inputの1.25倍で課金し、implicit cachingがwriteを発生させるとするが、
+  `auth_mode=Chatgpt`の購読利用で実際に課金されているかを確認する手段はない。このためAPI単価換算では
+  write分を計上しない。仮に課金されていた場合の露出は、gpt-5.6-solのuncached input 50,516,655 tokenに
+  対して最大$63.15（総額の5.6%）。当初は公式の一般論から「観測0＝記録漏れ」と推論したが観測経路を
+  rolloutしか確かめておらず、2つ目のOTel経路でも0だったため「現行台帳は過小計上」との判断を訂正した。
+- 272,000 token超の割増（input 2倍・output 1.5倍）は現行priceスキーマでは表現できない。ただし
+  `model_context_window` は258,400、観測最大inputは253,271で、272,000超は0件だったため現行構成では発動しない。
+- `codex-auto-review` の実モデルと単価は不明で、全requestの7.3%、uncached inputの20.5%を占める。
+  最安の公開GPT-5.6変種`gpt-5.6-luna`（input $0.20/MTok、output $1.20/MTok、cache read 0.1倍）を
+  **実額推定ではなく下限値**として仮定する。19日分はこの仮定で約$4.05だが、`gpt-5.6-sol`単価なら
+  約$101.22で25倍の幅がある。price行の`is_assumed`をrequest費へ伝播し、health・state・CLI・dashboard・
+  週次レポートでモデル名と仮定由来額を警告するため、価格が埋まっても仮定が確定値に見えることはない。
+- MCP経由Codexは全415 session中266本あるが、Claude Codeのどのpromptが起点かは帰属していない。
+  `parent_thread_id` は保存済みなので、将来の再導出で遡って解決できる。
+
 | ビュー | 定義の要点 |
 |---|---|
-| `v_request_cost` | トークン×price(SCD2をts解決)。5m/1h別書込単価・batch/fast/geo係数・server_tool_use を反映。未知モデルは**NULL**（ヘルスへ浮上） |
+| `v_request_cost` | トークン×price(SCD2をts解決)。5m/1h別書込単価・batch/fast/geo係数・server_tool_use を反映。未知モデルは**NULL**（ヘルスへ浮上）。仮定単価は`is_assumed_price`を保持し、確定値と区別する |
 | `v_rollup_*` | prompt→request列→サブエージェント合算の全階層ロールアップ（trace/セッション/日次/週次） |
 | `v_cache_identity` | 系譜内 lag() で `cache_read(n+1) − (cache_read(n)+cache_creation(n))` を検査。**許容誤差つき**（input端数1〜2tok・実測は≒）。破れの原因分類: `ttl_expiry / compaction / model_switch / config_change / clear_intentional / interruption / unknown`（compaction hook時刻・SessionStart設定ハッシュ・待機gap・中断ファクトと突合） |
 | `v_pace` | 本日累積 vs 同曜日直近3週の同時刻中央値・着地予測。**ベースライン欠損時は「参考値なし」表示**（ゼロ除算やゴミ値を出さない）。日次境界は**ローカルタイム**（METRICS.md で確定・請求突合時のみUTC換算） |

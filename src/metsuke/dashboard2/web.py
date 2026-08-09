@@ -97,6 +97,7 @@ def view_payload(
         "from": window.start.isoformat(),
         "to": window.end.isoformat(),
         "project": window.project,
+        "provider": window.provider,
         "limit": request.page.limit,
         "order": request.page.order,
         "canonical_query": (

@@ -4,9 +4,9 @@
 // a FIXTURE overview payload (generated from the real to_jsonable serializer — see
 // scripts/gen_v2_fixture.py), mounts the app on #app, and asserts the app actually renders
 // the real data: the KPI displays, exactly 31 daily bars with the selected ones marked, the
-// 6 cost-part legend entries, and outlier rows whose links point at the in-app detail URLs.
-// A second test proves the gate is NOT vacuous: an empty payload must NOT
-// yield 31 bars or 6 legend entries.
+// cost-part/provider legend entries, and outlier rows whose links point at the in-app detail
+// URLs. A second test proves the gate is NOT vacuous: an empty payload must NOT yield the
+// chart or legends.
 //
 // This proves correct data renders and is wired up; it does NOT prove the layout looks good
 // or that hover/sort/drill FEEL right — that needs a human with a browser.
@@ -225,9 +225,14 @@ test("renders the overview fixture into the real DOM", async () => {
   for (const kpi of FIXTURE.model.kpis) {
     assert.ok(text.includes(kpi.display), `missing KPI display ${kpi.display}`);
   }
+  assert.ok(text.includes("仮定単価（codex-auto-review）由来"));
+  assert.ok(text.includes("最安の公開単価を当てた下限値"));
 
-  // Exactly the 6 cost-part legend entries.
-  assert.equal(app.querySelectorAll(".legend .chip").length, 6);
+  // Cost-part and provider composition both reach the DOM.
+  assert.equal(
+    app.querySelectorAll(".legend .chip").length,
+    FIXTURE.model.cost_parts.length + FIXTURE.model.provider_costs.length,
+  );
 
   // Outlier rows carry real in-app detail URLs with the resolved window retained.
   const hrefs = new Set(
@@ -307,7 +312,7 @@ test("detail drill retains filters and browser back restores the original view/w
   assert.ok(restored, "back did not restore the original overview and filters");
 });
 
-test("gate is not vacuous: an empty payload does NOT render 31 bars or 6 legend entries", async () => {
+test("gate is not vacuous: an empty payload does not render charts or legends", async () => {
   const empty = {
     request: FIXTURE.request,
     freshness: { stale: false, last_ingest: null, age_seconds: null },
@@ -318,10 +323,13 @@ test("gate is not vacuous: an empty payload does NOT render 31 bars or 6 legend 
       kpis: [],
       daily_costs: [],
       cost_parts: [],
+      provider_costs: [],
       top_prompts: [],
       top_sessions: [],
       cache_rebuilds: [],
       unknown_cost_request_count: 0,
+      assumed_price_cost: { raw: 0, display: "$0.00" },
+      assumed_price_models: [],
     },
   };
   const { app } = mount(empty);

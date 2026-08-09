@@ -214,6 +214,36 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
     json.dumps(to_jsonable(model), ensure_ascii=False)
 
 
+def test_overview_provider_breakdown_and_filter(model_env):
+    _, conn, _ = model_env
+    stamp = dt.datetime(2026, 7, 20, 13, tzinfo=dt.UTC).timestamp()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,prompt_id,ts,provider,model,input_tok,
+               output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source
+           ) VALUES ('openai-row','s2','s2','p2',?,'openai','codex-auto-review',
+                     100000,10,0,0,0,0,'codex')""",
+        (stamp,),
+    )
+    combined = overview.query(conn, FIXTURE_WINDOW)
+    assert [part.name for part in combined.provider_costs] == ["anthropic", "openai"]
+
+    selected = overview.query(
+        conn,
+        Window(
+            FIXTURE_WINDOW.start,
+            FIXTURE_WINDOW.end,
+            None,
+            FIXTURE_WINDOW.label,
+            "openai",
+        ),
+    )
+    assert selected.kpis[2].value == 1
+    assert [part.name for part in selected.provider_costs] == ["openai"]
+    assert selected.assumed_price_cost.raw == pytest.approx(0.020012)
+    assert selected.assumed_price_models == ("codex-auto-review",)
+
+
 def test_dashboard_totals_show_unknown_ttl_range(model_env):
     _, conn, _ = model_env
     conn.execute(

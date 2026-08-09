@@ -157,7 +157,7 @@ dedup_key UNIQUE, raw_json`
 
 ### 参照・運用
 
-- `price(model, valid_from, valid_to, in_usd, out_usd, cache_read_x, cache_w5m_x, cache_w1h_x, batch_x, fast_x, geo_us_x, source_url)`
+- `price(model, valid_from, valid_to, in_usd, out_usd, cache_read_x, cache_w5m_x, cache_w1h_x, batch_x, fast_x, geo_us_x, source_url, is_assumed, assumption_note)` — `is_assumed=1`は確定単価ではなく下限等の仮定。金額へ適用してもメタデータを失わない
   — 公式API単価のSCD2（$/MTok）。現行行は `valid_to IS NULL`。Fast係数はモデルと期間ごとに保持し、
   `metsuke prices` でUTC当日の適用値と出典を確認する。定額購読の請求・上限モデルではない。
 - `price_server_tool(tool, valid_from, valid_to, usd_per_unit, source_url)` —
@@ -178,7 +178,7 @@ dedup_key UNIQUE, raw_json`
 
 | ビュー | 使いどころ・罠 |
 |---|---|
-| `v_request_cost` | request + UTCリクエスト日のSCD2による行別コスト。**synthetic除外済み**。`cost_usd` / `token_cost_usd` / `cache_write_usd` はTTL既知分だけの確定額。`unknown_ttl_lo_usd` / `unknown_ttl_hi_usd` は不明TTL書込だけの5m/1h下限・上限、`cost_lo_usd` / `cost_hi_usd` はそれを確定額へ加えた総額レンジ。baseline以外のiterationは自身のモデル単価で加算し、baseline（`fallback_message` があればそれ、無ければ `message`）は二重計上しない。iterationのcache-writeはtop-levelが保持するため加算しない。未知モデルは全コストNULL（v_healthで必ず検知） |
+| `v_request_cost` | request + UTCリクエスト日のSCD2による行別コスト。**synthetic除外済み**。`cost_usd` / `token_cost_usd` / `cache_write_usd` はTTL既知分の額で、`is_assumed_price=1`なら仮定単価由来の下限値。`unknown_ttl_lo_usd` / `unknown_ttl_hi_usd` は不明TTL書込だけの5m/1h下限・上限、`cost_lo_usd` / `cost_hi_usd` はそれを加えた総額レンジ。baseline以外のiterationは自身のモデル単価で加算し、baseline（`fallback_message` があればそれ、無ければ `message`）は二重計上しない。iterationのcache-writeはtop-levelが保持するため加算しない。未知モデルは全コストNULL（v_healthで必ず検知） |
 | `v_prompt_cost` | プロンプト単位のロールアップ（**サブエージェント込み**・`n_agents`/`n_agent_requests`列あり・`interrupted`フラグ）。prompt_id NULL の request は含まれない → **総額照合には使わない** |
 | `v_daily` | 日次集計（ローカルタイム境界・全request）。`cost_usd`が確定額、`cost_lo_usd` / `cost_hi_usd`がTTL不明込みレンジ。`cache_creation_unknown_ttl_tok`も保持する |
 | `v_cache_identity` | 系譜内の恒等式 `cache_read(n+1) ≈ cache_read(n)+cache_creation(n)` の破れ（許容誤差 prev_input+16tok）と原因分類: interruption > compaction > model_switch > config_change > ttl_expiry(>3600s) > unknown（優先順に判定） |

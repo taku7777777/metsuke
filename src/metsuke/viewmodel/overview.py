@@ -86,10 +86,13 @@ class OverviewModel:
     kpis: tuple[Kpi, ...]
     daily_costs: tuple[DailyCost, ...]
     cost_parts: tuple[CostPart, ...]
+    provider_costs: tuple[CostPart, ...]
     top_prompts: tuple[RankedPrompt, ...]
     top_sessions: tuple[RankedSession, ...]
     cache_rebuilds: tuple[CacheRebuild, ...]
     unknown_cost_request_count: int
+    assumed_price_cost: Money
+    assumed_price_models: tuple[str, ...]
 
 
 def _totals(values: dict) -> dict[str, float | int]:
@@ -146,6 +149,8 @@ def query(
     context_upper = f"{(context_end + dt.timedelta(days=1)).isoformat()} 00:00:00"
     context_project = " AND s.project=?" if window.project is not None else ""
     context_project_params = [window.project] if window.project is not None else []
+    context_provider = " AND r.provider=?" if window.provider is not None else ""
+    context_provider_params = [window.provider] if window.provider is not None else []
     scoped_cte, params = scoped_requests_cte(
         window,
         include_previous=True,
@@ -172,7 +177,7 @@ def query(
               COUNT(*) requests,COUNT(r.cost_usd) known_costs
             FROM v_request_cost r LEFT JOIN session s USING(session_id)
             WHERE datetime(r.ts,'unixepoch','localtime')>=?
-              AND datetime(r.ts,'unixepoch','localtime')<?{context_project}
+              AND datetime(r.ts,'unixepoch','localtime')<?{context_project}{context_provider}
             GROUP BY day
         ),
         context_daily AS (
@@ -245,6 +250,15 @@ def query(
           'cache_w1h',{json_real_sql('cache_w1h')},
           'server_tool',{json_real_sql('server_tool')}) FROM parts
         UNION ALL
+        SELECT 'provider',json_object(
+          'name',provider,'cost',{json_real_sql('SUM(cost_usd)')})
+        FROM current GROUP BY provider
+        UNION ALL
+        SELECT 'assumed',json_object(
+          'cost',{json_real_sql('COALESCE(SUM(cost_usd),0)')},
+          'models',COALESCE(GROUP_CONCAT(DISTINCT model),''))
+        FROM current WHERE is_assumed_price=1
+        UNION ALL
         SELECT 'context',json_object(
           'day',day,'cost',{json_real_sql('cost')},
           'requests',requests,'known_costs',known_costs) FROM context_daily
@@ -271,6 +285,7 @@ def query(
             context_lower,
             context_upper,
             *context_project_params,
+            *context_provider_params,
             current_lower,
             current_lower,
             *prompt_page_params,
@@ -299,6 +314,8 @@ def query(
     restore_json_reals(grouped.get("session", []), "first_ts", "last_ts", "cost")
     restore_json_reals(grouped.get("cache", []), "cost")
     restore_json_reals(grouped.get("context", []), "cost")
+    restore_json_reals(grouped.get("provider", []), "cost")
+    restore_json_reals(grouped.get("assumed", []), "cost")
     current_totals = _totals(grouped["current_totals"][0])
     previous_totals = _totals(grouped["previous_totals"][0])
     kpis = []
@@ -334,6 +351,11 @@ def query(
             "server_tool",
         )
     )
+    provider_costs = tuple(
+        CostPart(row["name"], Money.from_raw(row["cost"]))
+        for row in grouped.get("provider", [])
+    )
+    assumed = grouped["assumed"][0]
     context_rows = {row["day"]: row for row in grouped.get("context", [])}
 
     def _daily_amount(row: dict | None) -> Money:
@@ -392,8 +414,11 @@ def query(
         tuple(kpis),
         daily_costs,
         cost_parts,
+        provider_costs,
         top_prompts,
         top_sessions,
         cache_rebuilds,
         int(current_totals["unknown"]),
+        Money.from_raw(assumed["cost"]),
+        tuple(sorted(filter(None, assumed["models"].split(",")))),
     )

@@ -20,13 +20,14 @@ def _request(
     input_tok=0,
     cache_read=0,
     interrupted=0,
+    provider="anthropic",
 ):
     conn.execute(
         """INSERT INTO request
            (request_id,message_id,session_id,lineage_id,prompt_id,ts,model,input_tok,
             output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,
-            is_interrupted,source)
-           VALUES (?,?,?,?,?,?,?,?,?,?,0,0,0,?,'transcript')""",
+            is_interrupted,source,provider)
+           VALUES (?,?,?,?,?,?,?,?,?,?,0,0,0,?,'transcript',?)""",
         (
             rid,
             f"m-{rid}",
@@ -39,6 +40,7 @@ def _request(
             output,
             cache_read,
             interrupted,
+            provider,
         ),
     )
 
@@ -85,6 +87,8 @@ def test_v_health_thresholds_and_estimator_skip(tmp_path, monkeypatch):
     conn.execute("INSERT INTO ingest_log VALUES (?,?,?,?,?,?)", (now - 100, 0, 0, 0, 0, 2))
     rows = _health(conn)
     assert rows["ledger_freshness"]["status"] == "ok"
+    assert rows["ledger_freshness_anthropic"]["status"] == "ok"
+    assert rows["ledger_freshness_openai"]["status"] == "skip"
     assert rows["hook_freshness"]["status"] == "ok"
     assert rows["ingest_recent"]["status"] == "ok"
     assert rows["estimator_gap"]["status"] == "skip"
@@ -97,6 +101,31 @@ def test_v_health_thresholds_and_estimator_skip(tmp_path, monkeypatch):
     assert rows["ledger_freshness"]["status"] == "warn"
     assert rows["hook_freshness"]["status"] == "fail"
     assert rows["ingest_recent"]["status"] == "warn"
+    conn.close()
+
+
+def test_provider_freshness_catches_stale_codex_behind_fresh_claude(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    now = time.time()
+    _request(conn, "claude-fresh", "claude", None, now - 10)
+    _request(
+        conn,
+        "codex-stale",
+        "codex",
+        None,
+        now - 8000,
+        model="gpt-5.6-sol",
+        provider="openai",
+    )
+
+    rows = _health(conn)
+
+    assert rows["ledger_freshness"]["status"] == "ok"
+    assert rows["ledger_freshness_anthropic"]["status"] == "ok"
+    assert rows["ledger_freshness_openai"]["status"] == "fail"
     conn.close()
 
 

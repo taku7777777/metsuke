@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from metsuke import ledger, state
+
 
 ROOT = Path(__file__).parents[1]
 
@@ -96,6 +98,36 @@ def test_statusline_display_and_throttle(tmp_path):
     absolute_wins_sample = json.dumps({"session_id": "s1", "context_window": {"total_input_tokens": 812, "used_percentage": 80}})
     absolute_wins = subprocess.run(script, input=absolute_wins_sample, text=True, env=env, capture_output=True)
     assert "ctx 812" in absolute_wins.stdout and "\x1b[31m812" not in absolute_wins.stdout
+
+
+@pytest.mark.skipif(not shutil.which("jq"), reason="jq required")
+def test_assumed_codex_price_is_not_misreported_as_unknown_on_statusline(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path))
+    conn = ledger.connect()
+    now = time.time()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,ts,provider,model,input_tok,output_tok,
+               cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source
+           ) VALUES ('codex-unknown','thread','thread',?,'openai','codex-auto-review',
+                     100,10,0,0,0,0,'codex')""",
+        (now,),
+    )
+    result = state.write(conn, notify=False)
+    conn.close()
+    assert result["today"]["unknown_cost_requests"] == 0
+    assert result["today"]["assumed_price_models"] == ["codex-auto-review"]
+    rendered = subprocess.run(
+        ["bash", str(ROOT / "scripts/statusline.sh")],
+        input="{}",
+        text=True,
+        env={"METSUKE_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+        capture_output=True,
+    )
+    assert rendered.returncode == 0
+    assert "●" not in rendered.stdout
 
 
 @pytest.mark.skipif(not shutil.which("jq"), reason="jq required")

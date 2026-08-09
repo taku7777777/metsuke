@@ -59,8 +59,12 @@ def query(conn, window: Window) -> DistModel:
     if window.project is not None:
         project_where = " and s.project = ?"
         params.append(window.project)
+    provider_where = ""
+    if window.provider is not None:
+        provider_where = " and r.provider = ?"
+        params.append(window.provider)
 
-    if window.project is None:
+    if window.project is None and window.provider is None:
         total, unknown = conn.execute(
             f"select coalesce(sum(r.cost_usd),0),sum(r.cost_usd is null) "
             f"from v_request_cost r where {where}",
@@ -70,7 +74,7 @@ def query(conn, window: Window) -> DistModel:
         total, unknown = conn.execute(
             f"select coalesce(sum(r.cost_usd),0),sum(r.cost_usd is null) "
             f"from v_request_cost r join session s using(session_id) "
-            f"where {where}{project_where}",
+            f"where {where}{project_where}{provider_where}",
             params,
         ).fetchone()
     prompts = [
@@ -80,7 +84,7 @@ def query(conn, window: Window) -> DistModel:
             max(r.ts)-min(r.ts) span,max(r.is_interrupted) intr,
             sum(case when r.agent_id is not null then r.cost_usd else 0 end) delegated
             from v_request_cost r join session s using(session_id)
-            where {where}{project_where} and r.prompt_id is not null group by r.prompt_id""",
+            where {where}{project_where}{provider_where} and r.prompt_id is not null group by r.prompt_id""",
             params,
         )
     ]
@@ -89,7 +93,7 @@ def query(conn, window: Window) -> DistModel:
         f"""select r.prompt_id,r.model,coalesce(r.input_tok,0)+coalesce(r.cache_read_tok,0)
         +coalesce(r.cache_w5m_tok,0)+coalesce(r.cache_w1h_tok,0) context
         from v_request_cost r join session s using(session_id)
-        where {where}{project_where} and r.prompt_id is not null and r.agent_id is null""",
+        where {where}{project_where}{provider_where} and r.prompt_id is not null and r.agent_id is null""",
         params,
     ):
         candidate = (row["context"], _model_group(row["model"]))

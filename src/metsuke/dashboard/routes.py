@@ -28,7 +28,7 @@ from .db import (
 ALLOWED_VIEWS = frozenset({"overview", "period", "trend", "cache", "dist"})
 ALLOWED_SORTS = frozenset({"cost"})
 ALLOWED_ORDERS = frozenset({"asc", "desc"})
-ALLOWED_KEYS = frozenset({"view", "from", "to", "project", "range", "limit", "page", "sort", "order"})
+ALLOWED_KEYS = frozenset({"view", "from", "to", "project", "provider", "range", "limit", "page", "sort", "order"})
 DETAIL_VIEWS = frozenset({"prompt", "session"})
 DETAIL_ALLOWED_KEYS = ALLOWED_KEYS | {"id"}
 ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}\Z")
@@ -180,6 +180,8 @@ def canonical_query(request: DashboardRequest) -> str:
     ]
     if request.window.project is not None:
         values.append(("project", request.window.project))
+    if request.window.provider is not None:
+        values.append(("provider", request.window.provider))
     if request.page.limit != 40:
         values.append(("limit", str(request.page.limit)))
     if request.page.page != 1:
@@ -230,6 +232,11 @@ def resolve_query(raw_query: str, today: dt.date) -> tuple[DashboardRequest, str
         project = None
     if project is not None and (len(project) > 1024 or "\x00" in project):
         raise InvalidDashboardRequest("invalid project")
+    provider = _one(values, "provider")
+    if provider == "":
+        provider = None
+    if provider not in {None, "anthropic", "openai"}:
+        raise InvalidDashboardRequest("invalid provider")
     limit = _positive_integer(_one(values, "limit", "40") or "", "limit")
     page_number = _positive_integer(_one(values, "page", "1") or "", "page")
     if page_number > 1_000_000:
@@ -242,7 +249,7 @@ def resolve_query(raw_query: str, today: dt.date) -> tuple[DashboardRequest, str
         page = Page(limit=limit, page=page_number, sort=sort, order=order)
     except ValueError as exc:
         raise InvalidDashboardRequest(str(exc)) from exc
-    window = Window(start, end, project, f"{start} — {end}")
+    window = Window(start, end, project, f"{start} — {end}", provider)
     request = DashboardRequest(view, window, page, range_name or _matching_preset(start, end, today))
     canonical = canonical_query(request)
     return request, canonical if range_name is not None else None

@@ -70,12 +70,24 @@ def today(as_json: bool = False) -> int:
         "WHERE date(ts,'unixepoch','localtime')=? GROUP BY model ORDER BY c DESC",
         (day,),
     ).fetchall()
+    by_provider = conn.execute(
+        """SELECT provider,n_requests,cost_usd,unknown_cost_requests
+           FROM v_daily_provider WHERE day=? ORDER BY provider""",
+        (day,),
+    ).fetchall()
     unknown_cost_requests = conn.execute(
         """SELECT COUNT(*) FROM v_request_cost
            WHERE date(ts,'unixepoch','localtime')=?
              AND cost_usd IS NULL AND is_synthetic=0""",
         (day,),
     ).fetchone()[0]
+    assumed_pricing = conn.execute(
+        """SELECT COALESCE(SUM(cost_usd),0) cost_usd,
+                  GROUP_CONCAT(DISTINCT model) models
+           FROM v_request_cost
+           WHERE date(ts,'unixepoch','localtime')=? AND is_assumed_price=1""",
+        (day,),
+    ).fetchone()
     top = conn.execute(
         "SELECT p.prompt_id, v.cost_usd, v.n_requests, substr(COALESCE(p.text,'(no text)'),1,60) t "
         "FROM v_prompt_cost v LEFT JOIN prompt p ON p.prompt_id=v.prompt_id "
@@ -106,7 +118,15 @@ def today(as_json: bool = False) -> int:
                     "day": day,
                     "total": dict(total) if total else None,
                     "by_model": [dict(r) for r in by_model],
+                    "by_provider": [dict(r) for r in by_provider],
                     "unknown_cost_requests": unknown_cost_requests,
+                    "assumed_pricing": {
+                        "cost_usd": assumed_pricing["cost_usd"],
+                        "models": sorted(assumed_pricing["models"].split(","))
+                        if assumed_pricing["models"]
+                        else [],
+                        "basis": "cheapest published tier; lower bound",
+                    },
                     "top_prompts": [dict(r) for r in top],
                     "official_reconciliation_utc": [dict(r) for r in reconciliation],
                     "estimates_not_in_total": {
@@ -129,12 +149,28 @@ def today(as_json: bool = False) -> int:
     except (OSError, ValueError, KeyError, TypeError):
         pass
     print(f"{day}  {_cost_range_text(total)}  ({total['n_requests']} requests){pace}")
+    for r in by_provider:
+        unknown = (
+            f" / unknown {r['unknown_cost_requests']}"
+            if r["unknown_cost_requests"]
+            else ""
+        )
+        print(
+            f"  provider {r['provider']:12s} {r['n_requests']:5d} req  "
+            f"${(r['cost_usd'] or 0):.2f}{unknown}"
+        )
     for r in by_model:
         print(f"  {r['model'] or '?':24s} {r['n']:5d} req  ${(r['c'] or 0):.2f}")
     if unknown_cost_requests:
         print(
             f"  注: 未知モデル {unknown_cost_requests} requests のコストは"
             "合計に含まれていません"
+        )
+    if assumed_pricing["models"]:
+        print(
+            "  注: 仮定単価 "
+            f"{assumed_pricing['models']} ${(assumed_pricing['cost_usd'] or 0):.2f} は"
+            "最安の公開単価を当てた下限値です"
         )
     if top:
         print("  top prompts:")
@@ -460,6 +496,29 @@ def week() -> int:
            WHERE day>=date('now','localtime','-6 days') ORDER BY day"""
     ):
         print(f"  {r['day']}  {_cost_range_text(r)}  {r['n_requests']} req")
+    print("providers")
+    for r in conn.execute(
+        """SELECT provider,SUM(n_requests) n,SUM(cost_usd) c,
+                  SUM(unknown_cost_requests) unknown
+           FROM v_daily_provider
+           WHERE day>=date('now','localtime','-6 days')
+           GROUP BY provider ORDER BY provider"""
+    ):
+        unknown = f" / unknown {r['unknown']}" if r["unknown"] else ""
+        print(f"  {r['provider']}: ${(r['c'] or 0):.2f} {r['n']}req{unknown}")
+    assumed_pricing = conn.execute(
+        """SELECT COALESCE(SUM(cost_usd),0) cost_usd,
+                  GROUP_CONCAT(DISTINCT model) models
+           FROM v_request_cost
+           WHERE date(ts,'unixepoch','localtime')>=date('now','localtime','-6 days')
+             AND is_assumed_price=1"""
+    ).fetchone()
+    if assumed_pricing["models"]:
+        print(
+            "注: 仮定単価 "
+            f"{assumed_pricing['models']} ${(assumed_pricing['cost_usd'] or 0):.2f} は"
+            "最安の公開単価を当てた下限値です"
+        )
     print("identity breaks")
     for r in conn.execute(
         "SELECT cause,COUNT(*) n FROM v_cache_identity WHERE ts>=strftime('%s','now','-6 days') GROUP BY cause ORDER BY n DESC"

@@ -60,9 +60,12 @@
 | 検知対象 | 仕組み |
 |---|---|
 | 取込の停止・空振り | 鮮度 = **最後に正常パースしたイベントの時刻**（プロセス生存ではない）。さらに「hooksは発火しているのに新規requestが0」を独立検知（取込ゼロ検知）。ソース別（local/remote/otel）に鮮度を持つ |
+| provider片系の取込停止 | 全体の`ledger_freshness`に加えてAnthropic/OpenAI別に最新request時刻を監視する。利用実績がないproviderはskipし、片方だけ動いている場合も停止側を検知する |
 | パーサの静かな誤読 | ①未知レコード型は quarantine 表に生JSONごと退避し件数監視 ②`version` フィールドの新値初観測でレコード形状アサーション＋通知 ③golden fixture（凍結サンプル＋期待値）による回帰テスト ④**第2推定器**: statusline stdin のクライアント推計コストと自前計算の日次自動突合（意味的パース破壊を検知できる唯一の自動カナリア） |
 | 週次アナリストの欠報 | 月曜朝に reports/ の当週ファイル存在を検査し、無ければ**プッシュ型で通知**（欠報アラート。バッジ点灯のようなプル型にしない） |
 | 単価の陳腐化 | 未知モデルはコストNULL＋statusline赤ドット（暗黙のデフォルト単価で誤魔化さない）。月次請求突合（二段分離: 02参照） |
+| 仮定単価の確定値化 | price行自身に仮定フラグと根拠を持たせ、使用モデルと仮定由来額を`v_health`のwarn、state、CLI、dashboard、週次レポートへ同時に出す |
+| Codex cache write未観測 | OpenAI requestがあるのに観測writeが全件0なら、欠損とは断定せず`v_health`をwarnにする。将来rolloutに非ゼロwriteが入れば自動的にokへ戻る |
 | launchd/TCC の半死 | `metsuke doctor` が権限・plist・パス・鮮度を一括自己診断。OSアップデート後の実行をロードマップの運用規約に含める |
 
 表示場所は常に statusline（毎日必ず見る場所に故障が出る）。⚠stale の点灯条件と

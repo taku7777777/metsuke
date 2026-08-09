@@ -19,10 +19,11 @@ Stop時の領収書）、そしてブラウザで探索するローカルdashboa
 | 対象 | 状態 |
 |---|---|
 | Claude Code | 実装済み（トランスクリプト取込・statusline・hooks・CLI・dashboard・週次レポート） |
-| Codex | **未対応**。データソース調査・設計とも未着手 |
+| Codex | rollout取込・API単価換算コスト・CLI・dashboard・週次レポートを実装済み。Codex側にhook機構がないためhooks/statuslineセンサーは未対応。MCP経由CodexのClaudeプロンプトへの帰属も未対応 |
 | その他のLLM/エージェント | 未対応 |
 
-複数プロバイダ対応は本リポジトリの主目的だが、現時点では設計方針であって実装ではない。
+予算ゲージはAnthropicとOpenAIのAPI単価換算額を合算する。単価不明requestがある場合は赤い●を出し、
+表示合計が下限値であることを示す。
 
 ## 必要なもの
 

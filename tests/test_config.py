@@ -56,6 +56,16 @@ def test_source_dirs_adds_colon_separated_extras(tmp_path, monkeypatch):
     assert config.source_dirs() == [primary, first, second]
 
 
+def test_codex_source_and_enabled_defaults(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("METSUKE_CODEX_SOURCE", raising=False)
+    monkeypatch.delenv("METSUKE_CODEX_ENABLED", raising=False)
+    assert config.codex_source_dir() == tmp_path / ".codex" / "sessions"
+    assert config.codex_enabled() is True
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "0")
+    assert config.codex_enabled() is False
+
+
 def test_doctor_displays_missing_optional_extra_source(tmp_path, monkeypatch):
     user_home = tmp_path / "user"
     user_home.mkdir()
@@ -75,6 +85,43 @@ def test_doctor_displays_missing_optional_extra_source(tmp_path, monkeypatch):
     source_extra = next(item for item in items if item["check_name"] == "source_extra")
     assert source_extra["status"] == "ok"
     assert source_extra["value"] == str(extra)
+
+
+def test_doctor_reports_codex_source_disabled_missing_and_rollout_count(
+    tmp_path, monkeypatch
+):
+    items = []
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "0")
+    doctor._config(items)
+    codex = next(item for item in items if item["check_name"] == "codex_source")
+    assert codex["status"] == "skip"
+    assert codex["value"] == "disabled"
+
+    missing = tmp_path / "missing-codex"
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "1")
+    monkeypatch.setenv("METSUKE_CODEX_SOURCE", str(missing))
+    items = []
+    doctor._config(items)
+    codex = next(item for item in items if item["check_name"] == "codex_source")
+    assert codex == {
+        "check_name": "codex_source",
+        "status": "warn",
+        "value": "missing",
+        "detail": str(missing),
+    }
+
+    source = tmp_path / "codex-sessions"
+    (source / "2026/08/03").mkdir(parents=True)
+    (source / "2026/08/03/rollout-one.jsonl").write_text("{}\n")
+    (source / "2026/08/03/rollout-two.jsonl").write_text("{}\n")
+    (source / "not-a-rollout.txt").write_text("")
+    monkeypatch.setenv("METSUKE_CODEX_SOURCE", str(source))
+    items = []
+    doctor._config(items)
+    codex = next(item for item in items if item["check_name"] == "codex_source")
+    assert codex["status"] == "ok"
+    assert codex["value"] == "2 rollout files"
+    assert codex["detail"] == str(source)
 
 
 def test_state_uses_runtime_central_budget(tmp_path, monkeypatch):

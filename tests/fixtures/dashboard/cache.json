@@ -5,7 +5,7 @@
   "title": "metsuke · キャッシュ健全性",
   "period": "2026-07-07 — 2026-07-20",
   "total": "read $0.04 / write $0.00 · 期間内read/write 454.55倍 · 未相殺write費 $0.00（推定） · 起動固定費 225,165 tok/session (sonnet, 2 sessions)",
-  "stamp": "redaction_version=2 parser_version=16 generated=<generated-at>",
+  "stamp": "redaction_version=2 parser_version=17 generated=<generated-at>",
   "text": [
     "⚡再構築費 推定$0.00（原因別: interruption $0.00 / compaction $0.00 / model_switch $0.00 / config_change $0.00 / ttl_expiry $0.00 / 未分類 $0.00） · 分類カバレッジ 0.0%（件数ベース） · — 直近4週ttl_expiry 0回",
     "interruptioncompactionmodel_switchconfig_changettl_expiry未分類",

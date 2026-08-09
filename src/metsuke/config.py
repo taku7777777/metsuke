@@ -19,6 +19,8 @@ CONFIG_KEYS = (
     "METSUKE_HOME",
     "METSUKE_SOURCE",
     "METSUKE_SOURCE_EXTRA",
+    "METSUKE_CODEX_SOURCE",
+    "METSUKE_CODEX_ENABLED",
     "METSUKE_BUDGET_DAY",
     "METSUKE_BUDGET_WEEK",
     "METSUKE_BUDGET_MONTH",
@@ -142,6 +144,16 @@ def source_dir() -> Path:
 def source_dirs() -> list[Path]:
     extras = value("METSUKE_SOURCE_EXTRA", "") or ""
     return [source_dir(), *(Path(item) for item in extras.split(os.pathsep) if item)]
+
+
+def codex_source_dir() -> Path:
+    return Path(
+        value("METSUKE_CODEX_SOURCE", str(Path.home() / ".codex" / "sessions"))
+    )
+
+
+def codex_enabled() -> bool:
+    return int_value("METSUKE_CODEX_ENABLED", 1) == 1
 
 
 def archive_dir() -> Path:

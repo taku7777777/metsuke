@@ -334,7 +334,8 @@ th,
   font-size: 0.7rem;
   color: var(--dim);
 }
-input {
+input,
+select {
   font: inherit;
   font-size: 0.82rem;
   padding: 0.32rem 0.45rem;

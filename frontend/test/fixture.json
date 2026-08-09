@@ -5,6 +5,7 @@
     "from": "2026-07-14",
     "to": "2026-07-20",
     "project": null,
+    "provider": null,
     "limit": 40,
     "order": "desc",
     "canonical_query": "view=overview&from=2026-07-14&to=2026-07-20"
@@ -19,25 +20,27 @@
       "start": "2026-07-14",
       "end": "2026-07-20",
       "project": null,
-      "label": "2026-07-14 — 2026-07-20"
+      "label": "2026-07-14 — 2026-07-20",
+      "provider": null
     },
     "previous_window": {
       "start": "2026-07-07",
       "end": "2026-07-13",
       "project": null,
-      "label": ""
+      "label": "",
+      "provider": null
     },
     "timezone": "UTC",
     "kpis": [
       {
         "name": "API換算コスト",
-        "value": 3.848238,
-        "display": "$3.85",
+        "value": 3.6228432,
+        "display": "$3.62",
         "comparison": {
-          "current": 3.848238,
+          "current": 3.6228432,
           "previous": 0.345954,
-          "percent_change": 1012.3553998508472,
-          "display": "+1012.4%"
+          "percent_change": 947.2037322881079,
+          "display": "+947.2%"
         }
       },
       {
@@ -281,8 +284,8 @@
       {
         "day": "2026-07-14",
         "amount": {
-          "raw": 0.241548,
-          "display": "$0.24"
+          "raw": 0.0161532,
+          "display": "$0.02"
         },
         "selected": true
       },
@@ -339,35 +342,35 @@
       {
         "name": "input",
         "amount": {
-          "raw": 3.495,
-          "display": "$3.50"
+          "raw": 3.285,
+          "display": "$3.29"
         }
       },
       {
         "name": "output",
         "amount": {
-          "raw": 0.06075,
+          "raw": 0.057300000000000004,
           "display": "$0.06"
         }
       },
       {
         "name": "cache_read",
         "amount": {
-          "raw": 0.279,
-          "display": "$0.28"
+          "raw": 0.2678,
+          "display": "$0.27"
         }
       },
       {
         "name": "cache_w5m",
         "amount": {
-          "raw": 0.01275,
+          "raw": 0.01205,
           "display": "$0.01"
         }
       },
       {
         "name": "cache_w1h",
         "amount": {
-          "raw": 0.000738,
+          "raw": 0.0006932,
           "display": "$0.00"
         }
       },
@@ -376,6 +379,22 @@
         "amount": {
           "raw": 0.0,
           "display": "$0.00"
+        }
+      }
+    ],
+    "provider_costs": [
+      {
+        "name": "anthropic",
+        "amount": {
+          "raw": 3.60669,
+          "display": "$3.61"
+        }
+      },
+      {
+        "name": "openai",
+        "amount": {
+          "raw": 0.0161532,
+          "display": "$0.02"
         }
       }
     ],
@@ -454,8 +473,8 @@
         "request_count": 1,
         "context_peak": 115208,
         "amount": {
-          "raw": 0.241548,
-          "display": "$0.24"
+          "raw": 0.0161532,
+          "display": "$0.02"
         }
       }
     ],
@@ -504,8 +523,8 @@
         "request_count": 1,
         "prompt_count": 1,
         "amount": {
-          "raw": 0.241548,
-          "display": "$0.24"
+          "raw": 0.0161532,
+          "display": "$0.02"
         }
       }
     ],
@@ -519,6 +538,13 @@
         }
       }
     ],
-    "unknown_cost_request_count": 0
+    "unknown_cost_request_count": 0,
+    "assumed_price_cost": {
+      "raw": 0.0161532,
+      "display": "$0.02"
+    },
+    "assumed_price_models": [
+      "codex-auto-review"
+    ]
   }
 }

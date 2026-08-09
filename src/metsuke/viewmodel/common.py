@@ -21,6 +21,7 @@ class Window:
     end: dt.date
     project: str | None = None
     label: str = ""
+    provider: str | None = None
 
     def __post_init__(self) -> None:
         if self.start > self.end:
@@ -36,7 +37,7 @@ class Window:
         days = (self.end - self.start).days + 1
         previous_end = self.start - dt.timedelta(days=1)
         previous_start = previous_end - dt.timedelta(days=days - 1)
-        return Window(previous_start, previous_end, self.project)
+        return Window(previous_start, previous_end, self.project, provider=self.provider)
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,9 @@ class WindowTotals:
 
 SCOPED_REQUEST_COLUMNS = (
     "request_id",
+    "provider",
+    "is_assumed_price",
+    "model",
     "session_id",
     "prompt_id",
     "ts",
@@ -126,9 +130,12 @@ def scoped_requests_cte(
     lower = selected.sql_bounds()[0]
     upper = window.sql_bounds()[1]
     project = " AND s.project=?" if window.project is not None else ""
+    provider = " AND r.provider=?" if window.provider is not None else ""
     params = [lower, upper]
     if window.project is not None:
         params.append(window.project)
+    if window.provider is not None:
+        params.append(window.provider)
     selected_columns = ",".join(f"r.{column}" for column in columns)
     return (
         f"""scoped AS MATERIALIZED (
@@ -136,7 +143,7 @@ def scoped_requests_cte(
               s.session_id AS scoped_session_id
             FROM v_request_cost r LEFT JOIN session s USING(session_id)
             WHERE datetime(r.ts,'unixepoch','localtime')>=?
-              AND datetime(r.ts,'unixepoch','localtime')<?{project}
+              AND datetime(r.ts,'unixepoch','localtime')<?{project}{provider}
         )""",
         params,
     )

@@ -81,8 +81,10 @@ ingester が rollup のたびに**原子的 rename** で書き出し、ホット
 |---|---|---|
 | `generated_at` / `freshness_ts` / `stale` | 書出時刻・最後に正常パースしたイベントts・⚠フラグ | 両方（鮮度ゲート） |
 | `thresholds.coldcache_min_usd` | 「重いセッション」判定の下限（env の値を hook へ届ける経路） | hooks（cold-cache。[hooks/spec.md §2.1](hooks/spec.md)） |
-| `today.{date,cost_usd,n_requests,budget_usd,pace_ratio,burn_rate_usd_h,landing_usd}` | 本日累計・予算・同曜日ペース比・燃焼レート・着地予測 | statusline（燃焼レート等）・日次レポート（ペース比等） |
-| `week.*` / `month.*` | 週/月の累計と予算 | （現状どちらも未使用） |
+| `today.{date,cost_usd,n_requests,unknown_cost_requests,budget_usd,pace_ratio,burn_rate_usd_h,landing_usd}` | 本日累計・予算・同曜日ペース比・燃焼レート・着地予測。累計と予算ゲージは全provider合算。未知価格があればstatuslineは赤●を表示 | statusline（燃焼レート等）・日次レポート（ペース比等） |
+| `today.providers[provider].{cost_usd,n_requests,unknown_cost_requests}` | 本日のprovider別内訳。`cost_usd`は単価判明分のみ | CLI・dashboard等の内訳表示 |
+| `today.{assumed_price_cost_usd,assumed_price_models}` | 仮定単価由来の金額とモデル。合算額に含まれるが確定値ではなく下限として表示する | CLI・dashboard・週次レポート |
+| `week.*` / `month.*` | 週/月の全provider合算累計・予算と、`providers`配下の同形式provider別内訳 | CLI・レポート |
 | `last_prompt` | 直前プロンプトの実費と支配項 | ingester（任意の高コスト通知） |
 | `sessions[sid].last_ts` | セッション最終活動（TTL の起点） | 両方 |
 | `sessions[sid].cost_today_usd` / `context_tok` | セッション別の累計と context 量 | — |

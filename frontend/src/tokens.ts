@@ -20,6 +20,8 @@ export const PART_COLORS: Record<string, string> = {
   cache_w5m: "#facc15",
   cache_w1h: "#fb923c",
   server_tool: "#818cf8",
+  anthropic: "#d97706",
+  openai: "#10a37f",
 };
 
 export const PART_LABELS: Record<string, string> = {
@@ -29,6 +31,8 @@ export const PART_LABELS: Record<string, string> = {
   cache_w5m: "キャッシュ書込5m",
   cache_w1h: "キャッシュ書込1h",
   server_tool: "サーバツール",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
 };
 
 export const PRESETS: ReadonlyArray<{ label: string; value: string }> = [

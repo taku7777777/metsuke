@@ -7,6 +7,7 @@ WITH priced AS (
     SELECT
         r.rowid AS request_rowid,
         p.in_usd, p.out_usd, p.cache_read_x, p.cache_w5m_x, p.cache_w1h_x,
+        p.is_assumed AS is_assumed_price,p.assumption_note,
         (CASE WHEN r.service_tier = 'batch' THEN p.batch_x ELSE 1.0 END)
         * (CASE WHEN r.speed = 'fast' THEN p.fast_x ELSE 1.0 END)
         * (CASE WHEN r.geo LIKE 'us%' THEN p.geo_us_x ELSE 1.0 END) AS price_factor
@@ -73,7 +74,7 @@ WITH priced AS (
 SELECT
     r.*,
     p.in_usd, p.out_usd, p.cache_read_x, p.cache_w5m_x, p.cache_w1h_x,
-    p.price_factor,
+    p.is_assumed_price,p.assumption_note,p.price_factor,
     (
         (
             COALESCE(r.input_tok, 0) * p.in_usd
@@ -162,6 +163,24 @@ SELECT
 FROM v_request_cost
 GROUP BY day;
 
+DROP VIEW IF EXISTS v_daily_provider;
+CREATE VIEW v_daily_provider AS
+SELECT
+    date(ts, 'unixepoch', 'localtime') AS day,
+    provider,
+    COUNT(*) AS n_requests,
+    SUM(cost_usd) AS cost_usd,
+    SUM(cost_lo_usd) AS cost_lo_usd,
+    SUM(cost_hi_usd) AS cost_hi_usd,
+    SUM(input_tok) AS input_tok,
+    SUM(cache_read_tok) AS cache_read_tok,
+    SUM(cache_w5m_tok + cache_w1h_tok) AS cache_creation_tok,
+    SUM(COALESCE(cache_wunknown_tok,0)) AS cache_creation_unknown_ttl_tok,
+    SUM(COALESCE(output_tok,0)) AS output_tok,
+    SUM(cost_usd IS NULL AND is_synthetic=0) AS unknown_cost_requests
+FROM v_request_cost
+GROUP BY day, provider;
+
 DROP VIEW IF EXISTS v_request_permission_mode;
 CREATE VIEW v_request_permission_mode AS
 SELECT
@@ -233,6 +252,7 @@ WITH ledger_daily AS (
             ),0)
         ) AS ledger_web_search_usd
     FROM v_request_cost r
+    WHERE r.provider='anthropic'
     GROUP BY day_utc
 ), official_daily AS (
     SELECT
@@ -252,14 +272,15 @@ WITH ledger_daily AS (
     GROUP BY o.day_utc,o.workspace_id
 ), mode_daily AS (
     SELECT
-        day_utc,
-        SUM(CASE WHEN permission_mode='auto' THEN visible_cost_usd ELSE 0 END)
+        date(ts,'unixepoch') AS day_utc,
+        SUM(CASE WHEN permission_mode='auto' THEN cost_usd ELSE 0 END)
             AS auto_visible_usd,
-        SUM(CASE WHEN permission_mode='unknown' THEN visible_cost_usd ELSE 0 END)
+        SUM(CASE WHEN permission_mode IS NULL THEN cost_usd ELSE 0 END)
             AS unknown_mode_visible_usd,
-        SUM(visible_cost_usd) AS total_visible_usd
-    FROM v_permission_mode_daily
-    GROUP BY day_utc
+        SUM(cost_usd) AS total_visible_usd
+    FROM v_request_permission_mode
+    WHERE provider='anthropic'
+    GROUP BY date(ts,'unixepoch')
 )
 SELECT
     o.day_utc,
@@ -598,12 +619,37 @@ WITH gaps AS (
                 WHERE key='official_cost_snapshot_workspaces'
             ),'[]')) j
         ),'none') AS observed_workspaces
+), provider_freshness AS (
+    SELECT p.provider,COUNT(r.request_id) AS n,
+           CAST(strftime('%s','now') AS REAL)-MAX(r.ts) AS age
+    FROM (
+        SELECT 'anthropic' AS provider
+        UNION ALL SELECT 'openai'
+    ) p
+    LEFT JOIN request r ON r.provider=p.provider
+    GROUP BY p.provider
+), assumed_price_usage AS (
+    SELECT COUNT(*) AS n,COALESCE(SUM(cost_usd),0) AS cost,
+           GROUP_CONCAT(DISTINCT model) AS models
+    FROM v_request_cost
+    WHERE is_assumed_price=1
+), openai_cache_write AS (
+    SELECT COUNT(*) AS n,COALESCE(SUM(cache_w5m_tok),0) AS tokens
+    FROM request
+    WHERE provider='openai' AND is_synthetic=0
 )
 SELECT 'ledger_freshness' AS check_name,
        CASE WHEN age<1800 THEN 'ok' WHEN age<7200 THEN 'warn' ELSE 'fail' END AS status,
        CASE WHEN age IS NULL THEN 'missing' ELSE printf('%.0f',age) END AS value,
        'seconds since latest request' AS detail
 FROM (SELECT CAST(strftime('%s','now') AS REAL)-MAX(ts) age FROM request)
+UNION ALL
+SELECT 'ledger_freshness_'||provider,
+       CASE WHEN n=0 THEN 'skip' WHEN age<1800 THEN 'ok'
+            WHEN age<7200 THEN 'warn' ELSE 'fail' END,
+       CASE WHEN n=0 THEN 'no requests' ELSE printf('%.0f',age) END,
+       'seconds since latest '||provider||' request'
+FROM provider_freshness
 UNION ALL
 SELECT 'hook_freshness',CASE WHEN age<1800 THEN 'ok' WHEN age<7200 THEN 'warn' ELSE 'fail' END,
        CASE WHEN age IS NULL THEN 'missing' ELSE printf('%.0f',age) END,'seconds since latest hook event'
@@ -639,6 +685,18 @@ FROM (SELECT COUNT(DISTINCT r.model) n,GROUP_CONCAT(DISTINCT r.model) models
         SELECT 1 FROM price p WHERE p.model=r.model
           AND date(r.ts,'unixepoch')>=p.valid_from
           AND (p.valid_to IS NULL OR date(r.ts,'unixepoch')<p.valid_to)))
+UNION ALL
+SELECT 'assumed_price_usage',CASE WHEN n=0 THEN 'skip' ELSE 'warn' END,
+       CASE WHEN n=0 THEN '$0.00' ELSE printf('$%.2f',cost) END,
+       CASE WHEN n=0 THEN 'no assumed prices used'
+            ELSE COALESCE(models,'unknown')||'; cheapest published tier used as lower bound' END
+FROM assumed_price_usage
+UNION ALL
+SELECT 'openai_cache_write_missing',CASE WHEN n=0 THEN 'skip'
+       WHEN tokens=0 THEN 'warn' ELSE 'ok' END,
+       CASE WHEN n=0 THEN 'no requests' ELSE printf('%d tokens / %d requests',tokens,n) END,
+       'Codex cache writes remain unobserved; zero is not classified as a recording gap'
+FROM openai_cache_write
 UNION ALL
 SELECT 'iteration_usage_mismatches',CASE WHEN n=0 THEN 'ok' ELSE 'fail' END,
        CAST(n AS TEXT),'requests whose baseline iterations differ from top-level usage'

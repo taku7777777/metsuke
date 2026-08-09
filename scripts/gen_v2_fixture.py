@@ -96,6 +96,11 @@ def main() -> None:
                    VALUES (?,?,?,?,?,'claude-sonnet-5',?,?,?,?,?,0,0,'transcript')""",
                 (rid, sess, sess, pid, stamp, i_tok, o_tok, cr_tok, w5_tok, w1_tok),
             )
+        # Keep the golden payload multi-provider so the provider composition is non-vacuous.
+        conn.execute(
+            """UPDATE request SET provider='openai',model='codex-auto-review'
+               WHERE request_id='r06'"""
+        )
         conn.execute(
             "INSERT INTO ingest_log(ts,manifest_pos,segments,records,quarantined,parser_version) VALUES (?,?,?,?,?,?)",
             (_ts(TODAY, 13), 1, len(ROWS), len(ROWS), 0, 1),

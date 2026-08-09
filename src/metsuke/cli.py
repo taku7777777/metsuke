@@ -1272,7 +1272,8 @@ def _prices(as_json: bool) -> int:
             models = [
                 dict(row)
                 for row in conn.execute(
-                    """SELECT model,valid_from,valid_to,in_usd,out_usd,fast_x,source_url
+                    """SELECT model,valid_from,valid_to,in_usd,out_usd,fast_x,source_url,
+                              is_assumed,assumption_note
                        FROM price WHERE valid_from<=? AND (valid_to IS NULL OR ?<valid_to)
                        ORDER BY model""",
                     (today, today),
@@ -1322,6 +1323,8 @@ def _prices(as_json: bool) -> int:
                 "out_usd": row["out_usd"],
                 "fast_x": row.get("fast_x", default_fast),
                 "source_url": row.get("source_url", source_url),
+                "is_assumed": int(bool(row.get("assumed", False))),
+                "assumption_note": row.get("assumption"),
             }
             for row in bundled["models"]
             if row["valid_from"] <= today
@@ -1374,6 +1377,7 @@ def _prices(as_json: bool) -> int:
             print(
                 f"  {row['model']}: ${row['in_usd']:g}/${row['out_usd']:g} MTok "
                 f"fast×{row['fast_x']:g}"
+                + (" [ASSUMED LOWER BOUND]" if row.get("is_assumed") else "")
             )
         for row in server_tools:
             print(f"  tool {row['tool']}: ${row['usd_per_unit']:g}/unit")

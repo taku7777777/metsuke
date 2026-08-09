@@ -548,10 +548,26 @@ def test_reconciliation_uses_configured_workspace_and_subtracts_ledger_once(env)
            )""",
         (stamp,),
     )
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
+               cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source,provider
+           ) VALUES (
+               'codex-reconcile','codex-session','codex-session',?,'gpt-5.6-sol',
+               1000000,0,0,0,0,0,'codex','openai'
+           )""",
+        (stamp,),
+    )
 
     ledger_token_usd = conn.execute(
         "SELECT token_cost_usd FROM v_request_cost WHERE request_id='reconcile'"
     ).fetchone()[0]
+    openai_token_usd = conn.execute(
+        "SELECT token_cost_usd FROM v_request_cost WHERE request_id='codex-reconcile'"
+    ).fetchone()[0]
+    assert conn.execute(
+        "SELECT SUM(visible_cost_usd) FROM v_permission_mode_daily"
+    ).fetchone()[0] == pytest.approx(ledger_token_usd + openai_token_usd)
     rows = conn.execute("SELECT * FROM v_cost_reconciliation_daily").fetchall()
     assert len(rows) == 1
     assert rows[0]["workspace_id"] == "wrkspc_test"
@@ -559,4 +575,6 @@ def test_reconciliation_uses_configured_workspace_and_subtracts_ledger_once(env)
     assert rows[0]["unexplained_residual_usd"] == pytest.approx(
         1.2545 - ledger_token_usd
     )
+    assert rows[0]["total_visible_usd"] == pytest.approx(ledger_token_usd)
+    assert rows[0]["unknown_mode_visible_usd"] == pytest.approx(ledger_token_usd)
     conn.close()
