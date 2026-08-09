@@ -139,6 +139,22 @@ Priority TierはCost APIの対象外で、code_executionとともに現行のtok
 
 ## 4. 導出（SQLビュー — git管理・保存しない）
 
+### provider の扱い（ビュー規約）
+
+ビューを追加・変更するときは、provider 横断か provider 固有かを**選んで明示**する:
+
+1. **既定は provider 横断**。金額・件数の集計は全 provider を合算し、内訳が要る場面には
+   provider 列または内訳ビュー（`v_daily_provider` 型）を添える。合算値の定義は変えない。
+2. **provider 固有の機構に依存するビューは述語で明示的に絞る**。暗黙の全件走査で
+   他 provider を混ぜない: `v_cache_identity` は `source='transcript'`（Anthropic の
+   キャッシュ恒等式に OpenAI の prefix 自動キャッシュを乗せない）、
+   `v_cost_reconciliation_daily` は `provider='anthropic'`（Cost API は Anthropic 実額のみ）。
+3. **「全 request を一括で見る」健全性検知は片系の停止を隠す**。全体行に加えて
+   provider 別の行（`ledger_freshness_<provider>` 等）を併設し、新ソースを足すときは
+   既存チェックが provider 無差別になっていないかを個別に点検する
+   （2026-08-03 の Codex 取込検証で確認した盲点。記録は
+   `work/2026-08-03-codex-usage-ingest/verification.md`）。
+
 ### Codex計測の限界
 
 - **cache writeは観測されていないが、記録漏れとは判定しない。** `cache_write_input_tokens`はCodex CLI 0.145.0で
