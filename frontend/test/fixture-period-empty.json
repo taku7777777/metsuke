@@ -430,6 +430,70 @@
           }
         },
         {
+          "kind": "join",
+          "args": [
+            {
+              "kind": "heading",
+              "args": [
+                2,
+                "ツール別利用頻度"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "name",
+                    "cls": "left",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "呼出数",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "エラー数",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "変更行数計",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "result_bytes 合計",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  }
+                ],
+                []
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "text_block",
+              "args": [
+                "MCPツールは mcp__ 接頭辞。"
+              ],
+              "kwargs": {
+                "cls": "dim"
+              }
+            }
+          ],
+          "kwargs": {}
+        },
+        {
           "kind": "text_block",
           "args": [
             "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として扱う。"

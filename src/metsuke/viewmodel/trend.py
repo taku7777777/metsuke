@@ -86,12 +86,13 @@ def query(conn, window: Window) -> TrendModel:
         params.append(ui.canonical_project(window.project, project_mapping))
     rows = conn.execute(
         f"""select date(r.ts,'unixepoch','localtime') day,r.model,{project_expression} project,
-    sum(r.input_tok*r.in_usd/1e6) input,sum(coalesce(r.output_tok,0)*r.out_usd/1e6) output,sum(r.cache_read_tok*r.in_usd*r.cache_read_x/1e6) cache_read,sum(r.cache_w5m_tok*r.in_usd*r.cache_w5m_x/1e6) cache_w5m,sum(r.cache_w1h_tok*r.in_usd*r.cache_w1h_x/1e6) cache_w1h,sum(r.cost_usd) cost
+    sum(r.input_tok*r.in_usd/1e6) input,sum(coalesce(r.output_tok,0)*r.out_usd/1e6) output,sum(r.cache_read_tok*r.in_usd*r.cache_read_x/1e6) cache_read,sum(r.cache_w5m_tok*r.in_usd*r.cache_w5m_x/1e6) cache_w5m,sum(r.cache_w1h_tok*r.in_usd*r.cache_w1h_x/1e6) cache_w1h,sum(r.cost_usd) cost,sum(case when r.agent_id is not null then r.cost_usd else 0 end) sub_cost
     from v_request_cost r left join session s using(session_id) where {where}{project_clause} group by day,r.model,s.project""",
         [*project_expression_params, *params],
     ).fetchall()
     fee = _blank(["cache_read", "cache_w5m", "cache_w1h", "input", "output"], count)
     models = _blank(["fable", "opus", "sonnet", "haiku", "other"], count)
+    sub_models = _blank(["fable", "opus", "sonnet", "haiku", "other"], count)
     project_totals = defaultdict(float)
     for row in rows:
         project_totals[row["project"]] += row["cost"] or 0
@@ -104,9 +105,10 @@ def query(conn, window: Window) -> TrendModel:
         for key in fee:
             fee[key][index] += row[key] or 0
         models[_model(row["model"])][index] += row["cost"] or 0
-        projects[ui.project_name(row["project"]) if row["project"] in tops else "その他"][index] += (
-            row["cost"] or 0
-        )
+        sub_models[_model(row["model"])][index] += row["sub_cost"] or 0
+        projects[ui.project_name(row["project"]) if row["project"] in tops else "その他"][
+            index
+        ] += row["cost"] or 0
     daily_total = [sum(fee[key][index] for key in fee) for index in range(count)]
     moving = [
         sum(daily_total[max(0, index - 6) : index + 1]) / min(7, index + 1)
@@ -269,16 +271,32 @@ def query(conn, window: Window) -> TrendModel:
         "weekly": sorted(key for key in buckets["weekly"] if buckets["weekly"][key]["total"])[-4:],
         "monthly": sorted(key for key in buckets["monthly"] if buckets["monthly"][key]["total"]),
     }
-    distribution_colors = {"平均": "#facc15", "p50": "#34d399", "p90": "#7aa2f7", "p95": "#f472b6"}
-    context_colors = {"p50": "#34d399", "p90": "#fb923c"}
-    span_colors = {"p50": "#34d399", "p90": "#7aa2f7", "p95": "#f472b6"}
+    distribution_colors = {
+        "平均": "#facc15",
+        "p50": "#34d399",
+        "p90": "#7aa2f7",
+        "p95": "#f472b6",
+        "p99": "#f87171",
+    }
+    context_colors = {
+        "p50": "#34d399",
+        "p90": "#fb923c",
+        "p95": "#f472b6",
+        "p99": "#f87171",
+    }
+    span_colors = {
+        "p50": "#34d399",
+        "p90": "#7aa2f7",
+        "p95": "#f472b6",
+        "p99": "#f87171",
+    }
     event_colors = {"gap>1h再開": "#7aa2f7", "中断プロンプト": "#f87171", "compaction": "#fb923c"}
 
     def series_for(grain):
         labels = unit_labels[grain]
-        cost = {key: [] for key in ("平均", "p50", "p90", "p95")}
-        context = {key: [] for key in ("p50", "p90")}
-        span = {key: [] for key in ("p50", "p90", "p95")}
+        cost = {key: [] for key in ("平均", "p50", "p90", "p95", "p99")}
+        context = {key: [] for key in ("p50", "p90", "p95", "p99")}
+        span = {key: [] for key in ("p50", "p90", "p95", "p99")}
         events = {key: [] for key in event_colors}
         for key in labels:
             item = buckets[grain][key]
@@ -290,11 +308,26 @@ def query(conn, window: Window) -> TrendModel:
             spans = [(prompt["last"] - prompt["first"]) / 60 for prompt in interactive]
             stable = grain != "daily" or len(interactive) >= 20
             cost["平均"].append(sum(costs) / len(costs) if stable and costs else None)
-            for name, quantile in (("p50", 0.5), ("p90", 0.9), ("p95", 0.95)):
+            for name, quantile in (
+                ("p50", 0.5),
+                ("p90", 0.9),
+                ("p95", 0.95),
+                ("p99", 0.99),
+            ):
                 cost[name].append(_pct(costs, quantile) if stable else None)
-            for name, quantile in (("p50", 0.5), ("p90", 0.9)):
+            for name, quantile in (
+                ("p50", 0.5),
+                ("p90", 0.9),
+                ("p95", 0.95),
+                ("p99", 0.99),
+            ):
                 context[name].append(_pct(contexts, quantile) if stable else None)
-            for name, quantile in (("p50", 0.5), ("p90", 0.9), ("p95", 0.95)):
+            for name, quantile in (
+                ("p50", 0.5),
+                ("p90", 0.9),
+                ("p95", 0.95),
+                ("p99", 0.99),
+            ):
                 span[name].append(_pct(spans, quantile) if stable else None)
             events["gap>1h再開"].append(item["gap"])
             events["中断プロンプト"].append(
@@ -472,9 +505,7 @@ def query(conn, window: Window) -> TrendModel:
             ui.legend([(key, count_colors[key]) for key in counts]),
             ui.card(ui.line_chart(labels, counts, count_colors, "件", grain=grain)),
             ui.legend([(key, blend_colors[key]) for key in blended]),
-            ui.card(
-                ui.line_chart(labels, blended, blend_colors, "", money_axis=True, grain=grain)
-            ),
+            ui.card(ui.line_chart(labels, blended, blend_colors, "", money_axis=True, grain=grain)),
             ui.table(
                 [
                     Column("期間", "left"),
@@ -496,7 +527,12 @@ def query(conn, window: Window) -> TrendModel:
 
     palette = ["#7aa2f7", "#a78bfa", "#34d399", "#f59e0b", "#f472b6", "#38bdf8", "#6b7280"]
     project_colors = {key: palette[index] for index, key in enumerate(projects)}
-    axes = {"fee": (fee, COLORS), "model": (models, COLORS), "project": (projects, project_colors)}
+    axes = {
+        "fee": (fee, COLORS),
+        "model": (models, COLORS),
+        "sub": (sub_models, COLORS),
+        "project": (projects, project_colors),
+    }
 
     def axis_panel(panel_id):
         base, colors = axes[panel_id]
@@ -542,17 +578,13 @@ def query(conn, window: Window) -> TrendModel:
         return ui.join(
             ui.legend([(key, distribution_colors[key]) for key in cost]),
             ui.card(
-                ui.line_chart(
-                    labels, cost, distribution_colors, "", money_axis=True, grain=grain
-                )
+                ui.line_chart(labels, cost, distribution_colors, "", money_axis=True, grain=grain)
             ),
             ui.legend([(key, context_colors[key]) for key in context]),
             ui.card(ui.line_chart(labels, context, context_colors, "k", grain=grain)),
             ui.heading(2, "実行時間（観測スパン）"),
             ui.legend([(key, span_colors[key]) for key in span]),
-            ui.card(
-                ui.line_chart(labels, span, span_colors, "分", grain=grain, precision=1)
-            ),
+            ui.card(ui.line_chart(labels, span, span_colors, "分", grain=grain, precision=1)),
             ui.text_block(guard + "対話のみ判別は暫定project名分類。", cls="dim"),
         )
 
@@ -583,9 +615,14 @@ def query(conn, window: Window) -> TrendModel:
         ui.heading(2, "① 総量"),
         ui.tabs(
             "v2-axis",
-            [("fee", "費目", True), ("model", "モデル", False), ("project", "プロジェクト", False)],
+            [
+                ("fee", "費目", True),
+                ("model", "モデル", False),
+                ("sub", "sub（委任先モデル）", False),
+                ("project", "プロジェクト", False),
+            ],
         ),
-        *(axis_panel(key) for key in ("fee", "model", "project")),
+        *(axis_panel(key) for key in ("fee", "model", "sub", "project")),
     )
     distribution_section = ui.join(
         ui.heading(2, "② 分布形の推移（対話のみ）"),

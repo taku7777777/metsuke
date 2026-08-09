@@ -204,6 +204,7 @@ export function StackedBars({
             <rect
               key={key}
               class={dim ? "ch-series ch-dim" : "ch-series"}
+              data-series={key}
               x={x - barWidth / 2}
               y={base}
               width={barWidth}
@@ -462,6 +463,7 @@ export function VolumeChart({
             <rect
               key={key}
               class={dim ? "ch-series ch-dim" : "ch-series"}
+              data-series={key}
               x={x - barWidth / 2}
               y={base}
               width={barWidth}

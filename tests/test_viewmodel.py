@@ -22,10 +22,10 @@ from test_views import (  # noqa: F401
 
 
 MODEL_GOLDEN_SHA256 = {
-    "period": "49a36abdec1f223e175a04c578c9c275ab19cea49633b9485d1ad2d0c61ef42e",
-    "trend": "212455a6e90d8f7aea9ebed59353708a9bcd55c28e8cf10d93a2ff0f5136b91e",
-    "cache": "298fe9acd27ef6b7467c9c9b1298fb8ac9f9c203de671abe10b8f39f820a5709",
-    "dist": "b77b457faad15e6b5c5be2a255d765f1e5ea732fe04787f548ee500541cb027c",
+    "period": "b559f05bb1031100092fa285c61a3377fc3646ac4f2acfdc9a41fd4f350ae7d4",
+    "trend": "11f8781efd68bd4900428147a9f290f1fba76397bc47182035dc3eee2b4aed9b",
+    "cache": "739c1122cae32d914ef917533cc162e54fc6faa075cf0c1107f50c6bd17a9b39",
+    "dist": "01d5bdf35ed36e5013cf4b91c7fb55230cae6e4f37ac0dac414f4aeaa70e3b12",
 }
 
 
@@ -41,9 +41,42 @@ def _digest(model) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _serialized_nodes(model, kind: str):
+    payload = to_jsonable(model)
+
+    def visit(value):
+        if isinstance(value, dict):
+            if value.get("kind") == kind:
+                yield value
+            for item in value.values():
+                yield from visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from visit(item)
+
+    return list(visit(payload))
+
+
+def _table_with_headers(model, expected: list[str]):
+    for table in _serialized_nodes(model, "table"):
+        headers = [column["label"] for column in table["args"][0]]
+        if headers == expected:
+            return table
+    raise AssertionError(f"table not found: {expected}")
+
+
+def _table_text_rows(table):
+    return [[cell["text"] for cell in row["cells"]] for row in table["args"][1]]
+
+
 @pytest.mark.parametrize(
     ("name", "query"),
-    [("period", period.query), ("trend", trend.query), ("cache", cache.query), ("dist", dist.query)],
+    [
+        ("period", period.query),
+        ("trend", trend.query),
+        ("cache", cache.query),
+        ("dist", dist.query),
+    ],
 )
 def test_legacy_viewmodel_golden_is_renderer_independent(model_env, name, query):
     _, conn, _ = model_env
@@ -81,9 +114,7 @@ def _assert_viewmodel_source_is_pure(source: str, name: str) -> None:
                 f"viewmodel forbidden import: {name}"
             )
         elif isinstance(node, ast.ImportFrom):
-            assert not forbidden_import(node.module or ""), (
-                f"viewmodel forbidden import: {name}"
-            )
+            assert not forbidden_import(node.module or ""), f"viewmodel forbidden import: {name}"
         elif isinstance(node, ast.Call):
             call_name = (
                 node.func.id
@@ -221,9 +252,7 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
     selected = [item for item in model.daily_costs if item.selected]
     assert selected[0].day == FIXTURE_WINDOW.start
     assert selected[-1].day == FIXTURE_DAY
-    assert sum(item.amount.raw for item in selected) == pytest.approx(
-        model.kpis[0].value
-    )
+    assert sum(item.amount.raw for item in selected) == pytest.approx(model.kpis[0].value)
     assert model.unknown_cost_request_count == 0
     json.dumps(to_jsonable(model), ensure_ascii=False)
 
@@ -251,6 +280,141 @@ def test_dist_redundancy_ignores_population_share_denominators():
     # The paired band's raw n/cost/quantiles are identical; differing population
     # denominators and their derived shares must not keep the duplicate row alive.
     assert dist._interactive_is_redundant(band, band)
+
+
+def test_dist_request_quantiles_omit_empty_sub_row(model_env):
+    _, conn, _ = model_env
+    model = dist.query(conn, FIXTURE_WINDOW)
+    request_table = _table_with_headers(model, ["対象", "n prompts", "p50", "p90", "p95", "p99"])
+    context_table = _table_with_headers(model, ["レーン", "n requests", "p50", "p90", "p95", "p99"])
+    assert _table_text_rows(request_table) == [["全体", "2", "1.0", "1.0", "1.0", "1.0"]]
+    assert [row[0] for row in _table_text_rows(context_table)] == ["main"]
+    assert "subエージェントrequestは0件のためsub行を省略" in json.dumps(
+        to_jsonable(model), ensure_ascii=False
+    )
+
+
+def test_dist_request_context_includes_unknown_ttl_and_sub_lane(model_env):
+    _, conn, _ = model_env
+    stamp = dt.datetime(2026, 7, 20, 13, tzinfo=dt.UTC).timestamp()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,prompt_id,ts,model,agent_id,input_tok,
+               output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok,cache_wunknown_tok,
+               is_synthetic,source)
+           VALUES ('sub-context','s2','s2','p2',?,'claude-sonnet-5','agent-1',10,
+                   1,20,30,40,50,0,'transcript')""",
+        (stamp,),
+    )
+    table = _table_with_headers(
+        dist.query(conn, FIXTURE_WINDOW),
+        ["レーン", "n requests", "p50", "p90", "p95", "p99"],
+    )
+    rows = _table_text_rows(table)
+    assert [row[0] for row in rows] == ["main", "subエージェント"]
+    assert rows[1] == ["subエージェント", "1", "150", "150", "150", "150"]
+
+
+def test_trend_sub_axis_is_model_stacked_and_zero_filled(model_env):
+    _, conn, _ = model_env
+    stamp = dt.datetime(2026, 7, 20, 13, tzinfo=dt.UTC).timestamp()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,prompt_id,ts,model,agent_id,input_tok,
+               output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES ('sub-trend','s2','s2','p2',?,'claude-sonnet-5','agent-1',1000,
+                   1,0,0,0,0,'transcript')""",
+        (stamp,),
+    )
+    model = trend.query(conn, FIXTURE_WINDOW)
+    sub_panel = next(
+        panel for panel in _serialized_nodes(model, "panel") if panel["args"][1] == "sub"
+    )
+    charts = []
+
+    def visit(value):
+        if isinstance(value, dict):
+            if value.get("kind") == "volume_chart":
+                charts.append(value)
+            for item in value.values():
+                visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(sub_panel)
+    daily = charts[0]
+    series = daily["args"][1]
+    assert len(series["sonnet"]) == 14
+    assert sum(value > 0 for value in series["sonnet"]) == 1
+    assert all(value == 0 for key, values in series.items() if key != "sonnet" for value in values)
+
+
+def test_period_tool_frequency_is_limited_to_top15(model_env):
+    _, conn, _ = model_env
+    stamp = dt.datetime(2026, 7, 20, 13, tzinfo=dt.UTC).timestamp()
+    rows = []
+    for index in range(16):
+        for call in range(16 - index):
+            rows.append(
+                (
+                    f"tool-{index:02d}-{call:02d}",
+                    "r1",
+                    "s1",
+                    f"tool-{index:02d}",
+                    stamp,
+                    index % 2,
+                    index + 1,
+                    index + 2,
+                )
+            )
+    conn.executemany(
+        """INSERT INTO tool_call(
+               tool_use_id,request_id,session_id,name,ts,is_error,lines_changed,result_bytes)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        rows,
+    )
+    table = _table_with_headers(
+        period.query(conn, FIXTURE_WINDOW),
+        ["name", "呼出数", "エラー数", "変更行数計", "result_bytes 合計"],
+    )
+    result = _table_text_rows(table)
+    assert len(result) == 15
+    assert result[0][:3] == ["tool-00", "16", "0"]
+    assert result[-1][0] == "tool-14"
+    assert all(row[0] != "tool-15" for row in result)
+
+
+def test_cache_idle_daily_normalization_uses_inclusive_window_days(model_env):
+    _, conn, _ = model_env
+    first = dt.datetime(2026, 7, 20, 10, tzinfo=dt.UTC).timestamp()
+    conn.execute(
+        "INSERT INTO session(session_id,project,first_ts,last_ts) VALUES ('idle-s','idle',?,?)",
+        (first, first + 600),
+    )
+    conn.executemany(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
+               cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source)
+           VALUES (?,?,?,?,?,?,?,?,?,?,0,'transcript')""",
+        [
+            ("idle-before", "idle-s", "idle-s", first, "claude-sonnet-5", 1, 1, 10_000, 0, 0),
+            (
+                "idle-after",
+                "idle-s",
+                "idle-s",
+                first + 600,
+                "claude-sonnet-5",
+                1,
+                1,
+                0,
+                1_000_000,
+                0,
+            ),
+        ],
+    )
+    payload = json.dumps(to_jsonable(cache.query(conn, FIXTURE_WINDOW)), ensure_ascii=False)
+    assert "放置起因(gap≥5分) 0.1回/日・$0.3/日" in payload
 
 
 def test_overview_provider_breakdown_and_filter(model_env):
@@ -285,9 +449,7 @@ def test_overview_provider_breakdown_and_filter(model_env):
 
 def test_dashboard_totals_show_unknown_ttl_range(model_env):
     _, conn, _ = model_env
-    conn.execute(
-        "UPDATE request SET cache_wunknown_tok=400 WHERE request_id='r1'"
-    )
+    conn.execute("UPDATE request SET cache_wunknown_tok=400 WHERE request_id='r1'")
     previous_stamp = dt.datetime(2026, 7, 1, 12, tzinfo=dt.UTC).timestamp()
     conn.execute(
         """INSERT INTO request(
@@ -306,8 +468,7 @@ def test_dashboard_totals_show_unknown_ttl_range(model_env):
     assert cost.comparison.previous == pytest.approx(previous_totals.cost_lo_usd)
     assert cost.display == f"${totals.cost_lo_usd:,.2f}+"
     assert cost.subdisplay == (
-        f"（TTL不明の上限 ${totals.cost_hi_usd:,.2f}"
-        f" · TTL既知分 ${totals.cost_usd:,.2f}）"
+        f"（TTL不明の上限 ${totals.cost_hi_usd:,.2f} · TTL既知分 ${totals.cost_usd:,.2f}）"
     )
     period_total = json.dumps(
         to_jsonable(period.query(conn, FIXTURE_WINDOW).total),
@@ -350,8 +511,12 @@ def test_provider_project_names_are_canonicalized_across_dashboard_views(model_e
     conn.execute("DELETE FROM session")
     stamp = dt.datetime(2026, 7, 20, 12, tzinfo=dt.UTC).timestamp()
     slug = "-Users-takuto-github-sekisho"
-    _insert_project_request(conn, "claude-session", slug, "claude-request", "claude-prompt", "anthropic", stamp)
-    _insert_project_request(conn, "codex-session", "sekisho", "codex-request", "codex-prompt", "openai", stamp)
+    _insert_project_request(
+        conn, "claude-session", slug, "claude-request", "claude-prompt", "anthropic", stamp
+    )
+    _insert_project_request(
+        conn, "codex-session", "sekisho", "codex-request", "codex-prompt", "openai", stamp
+    )
     window = Window(FIXTURE_DAY, FIXTURE_DAY, None, str(FIXTURE_DAY))
 
     overview_model = overview.query(conn, window)
@@ -376,9 +541,10 @@ def test_provider_project_names_are_canonicalized_across_dashboard_views(model_e
         conn, Window(FIXTURE_DAY, FIXTURE_DAY, "sekisho", str(FIXTURE_DAY))
     )
     assert next(kpi for kpi in basename_selected.kpis if kpi.name == "request").value == 2
-    assert count_cost_bearing_prompts(
-        conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY))
-    ) == 2
+    assert (
+        count_cost_bearing_prompts(conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY)))
+        == 2
+    )
     for query in (period.query, dist.query, cache.query, trend.query):
         query(conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY)))
 
@@ -431,9 +597,7 @@ def test_overview_selected_days_conserve_the_total_cost_kpi(model_env):
     selected_days = [item.day for item in model.daily_costs if item.selected]
     assert selected_days[0] == FIXTURE_WINDOW.start
     assert selected_days[-1] == FIXTURE_WINDOW.end
-    selected_total = sum(
-        item.amount.raw for item in model.daily_costs if item.selected
-    )
+    selected_total = sum(item.amount.raw for item in model.daily_costs if item.selected)
     assert selected_total == pytest.approx(model.kpis[0].value)
 
 
@@ -540,12 +704,13 @@ def test_dominant_term_definition_is_shared_by_prompt_and_period(model_env):
     recording = RecordingConnection(conn)
     period.query(recording, FIXTURE_WINDOW)
     assert recording.statements[0] == "SELECT DISTINCT project FROM session"
-    assert len(recording.statements) == 2
+    assert len(recording.statements) == 3
     ranking_sql = recording.statements[1]
     for name in prompt.dominant_component_names():
         assert f"dominant_{name}" in ranking_sql
     assert "dominant_cache_w5m" not in ranking_sql
     assert "dominant_cache_w1h" not in ranking_sql
+    assert "from tool_call" in recording.statements[2].lower()
     assert not any("where prompt_id=?" in sql.lower() for sql in recording.statements)
 
 
@@ -563,7 +728,7 @@ def test_dashboard_page_uses_bound_limit_offset_without_changing_legacy_defaults
 
     legacy = RecordingConnection(conn)
     period.query(legacy, FIXTURE_WINDOW)
-    assert len(legacy.calls) == 2
+    assert len(legacy.calls) == 3
     legacy_sql = "\n".join(sql.lower() for sql, _ in legacy.calls)
     assert legacy_sql.count("from v_request_cost") == 1
     assert "order by cost desc,prompt_id asc limit 40" in legacy_sql

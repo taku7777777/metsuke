@@ -64,13 +64,13 @@ function assertCspSafe(app) {
   }
 }
 
-test("period: renders 3 axis tabs with tables and switches panels client-side", async () => {
+test("period: renders 3 axis tabs plus the independent tool-frequency table", async () => {
   const fixture = load("fixture-period");
   const { app, calls, copied } = mount(fixture);
 
   const tables = () => app.querySelectorAll("table.node-table");
-  const ok = await settle(() => tables().length === 3);
-  assert.ok(ok, "period never rendered its 3 axis tables");
+  const ok = await settle(() => tables().length === 4);
+  assert.ok(ok, "period never rendered its 3 axis tables plus tool table");
 
   // It fetched the period endpoint specifically (same-origin).
   assert.ok(calls.some((u) => u.includes("/v2/api/period")), "did not fetch /v2/api/period");
@@ -78,6 +78,8 @@ test("period: renders 3 axis tabs with tables and switches panels client-side", 
   // Three interactive tabs (session / prompt / project), exactly one selected.
   const tabs = app.querySelectorAll('[role="tab"]');
   assert.equal(tabs.length, 3);
+  assert.ok((app.textContent ?? "").includes("ツール別利用頻度"));
+  assert.ok((app.textContent ?? "").includes("MCPツールは mcp__ 接頭辞"));
   const selectedInitially = Array.from(tabs).filter((t) => t.getAttribute("aria-selected") === "true");
   assert.equal(selectedInitially.length, 1);
 
@@ -136,13 +138,13 @@ test("period: renders 3 axis tabs with tables and switches panels client-side", 
   assertCspSafe(app);
 });
 
-test("dist: renders the insight panel and the quantile/band/profile tables", async () => {
+test("dist: renders cost and request quantile tables plus band/profile tables", async () => {
   const fixture = load("fixture-dist");
   const { app, calls } = mount(fixture);
 
   const tables = () => app.querySelectorAll("table.node-table");
-  const ok = await settle(() => tables().length === 3);
-  assert.ok(ok, "dist never rendered its 3 tables");
+  const ok = await settle(() => tables().length === 5);
+  assert.ok(ok, "dist never rendered its 5 tables");
   assert.ok(calls.some((u) => u.includes("/v2/api/dist")), "did not fetch /v2/api/dist");
 
   // The front-loaded insight panel is present with at least one fact line.
@@ -150,14 +152,16 @@ test("dist: renders the insight panel and the quantile/band/profile tables", asy
   assert.ok(insight, "dist has no insight panel");
   assert.ok(insight.querySelectorAll(".insight-fact").length >= 1, "insight has no facts");
 
-  // Each of the 3 tables carries data rows.
+  // Each of the 5 tables carries data rows.
   for (const table of tables()) {
     assert.ok(table.querySelectorAll("tbody tr").length > 0, "a dist table has no rows");
   }
   // The section headings (コスト分位点 × プロジェクト etc.) reached the DOM.
   assert.ok(app.querySelectorAll("h3.node-heading").length >= 3, "missing dist section headings");
+  assert.ok((app.textContent ?? "").includes("request実効コンテキスト（main/sub別）"));
+  assert.ok((app.textContent ?? "").includes("p99"));
 
-  const bandLabels = Array.from(tables()[1].querySelectorAll("tbody tr td:first-child"), (cell) =>
+  const bandLabels = Array.from(tables()[3].querySelectorAll("tbody tr td:first-child"), (cell) =>
     cell.textContent.trim(),
   );
   assert.ok(bandLabels.includes("≥500k"), "raw band row is missing");
@@ -175,7 +179,7 @@ test("non-vacuity: an empty-window period model renders tables with ZERO rows", 
   const { app } = mount(fixture);
 
   // Give the app time to render the (empty) tables before asserting absence of rows.
-  const ok = await settle(() => app.querySelectorAll("table.node-table").length === 3);
+  const ok = await settle(() => app.querySelectorAll("table.node-table").length === 4);
   assert.ok(ok, "empty period never rendered its table shells");
   assert.equal(app.querySelectorAll("tbody tr").length, 0, "empty model produced table rows");
 });
@@ -235,10 +239,15 @@ test("trend: renders SVG charts, grain + series tabs switch panels client-side, 
   assert.equal(weeklyTab.getAttribute("aria-selected"), "true", "weekly grain tab not selected");
   assert.equal(calls.length, 1, "grain switch caused a refetch");
 
-  // --- series tabs (費目/モデル/プロジェクト): the existing v2-axis tabs/panel mechanism. ---
+  // --- series tabs (費目/モデル/sub/プロジェクト): the existing v2-axis mechanism. ---
   const feePanel = app.querySelector("#panel-v2-axis-fee");
   const modelPanel = app.querySelector("#panel-v2-axis-model");
-  assert.ok(feePanel && modelPanel, "v2-axis panels missing");
+  const subPanel = app.querySelector("#panel-v2-axis-sub");
+  assert.ok(feePanel && modelPanel && subPanel, "v2-axis panels missing");
+  assert.equal(
+    app.querySelector("#tab-v2-axis-fee").closest('[role="tablist"]').querySelectorAll('[role="tab"]').length,
+    4,
+  );
   assert.equal(feePanel.hasAttribute("hidden"), false, "fee axis not visible initially");
   assert.equal(modelPanel.hasAttribute("hidden"), true, "model axis visible before switch");
 
@@ -248,6 +257,18 @@ test("trend: renders SVG charts, grain + series tabs switch panels client-side, 
   );
   assert.ok(axisSwitched, "series (v2-axis) tab switch did not toggle panels");
   assert.equal(calls.length, 1, "series tab switch caused a refetch");
+
+  app.querySelector("#tab-v2-axis-sub").click();
+  const subSwitched = await settle(() => !subPanel.hasAttribute("hidden"));
+  assert.ok(subSwitched, "sub axis tab did not reveal its panel");
+  const dailySub = subPanel.querySelector('.grain-panel[data-grain="daily"]');
+  assert.equal(positiveBars(dailySub), 1, "sub daily series was not zero-filled by day");
+  assert.ok(
+    Array.from(dailySub.querySelectorAll('rect.ch-series[data-series="haiku"]')).some(
+      (rect) => Number.parseFloat(rect.getAttribute("height") ?? "0") > 0.5,
+    ),
+    "sub cost was not stacked under its delegated model",
+  );
 
   assertCspSafe(app);
 });

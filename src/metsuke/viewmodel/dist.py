@@ -43,7 +43,9 @@ def _relative_difference(left: float, right: float) -> float:
 def _interactive_is_redundant(all_prompts: list[dict], interactive: list[dict]) -> bool:
     if not all_prompts:
         return True
-    if (len(all_prompts) - len(interactive)) / len(all_prompts) >= INTERACTIVE_COUNT_RELATIVE_THRESHOLD:
+    if (len(all_prompts) - len(interactive)) / len(
+        all_prompts
+    ) >= INTERACTIVE_COUNT_RELATIVE_THRESHOLD:
         return False
     all_costs = [prompt["cost"] for prompt in all_prompts]
     interactive_costs = [prompt["cost"] for prompt in interactive]
@@ -122,13 +124,18 @@ def query(conn, window: Window) -> DistModel:
         )
     ]
     peak = {}
+    request_contexts = {"main": [], "sub": []}
     for row in conn.execute(
-        f"""select r.prompt_id,r.model,coalesce(r.input_tok,0)+coalesce(r.cache_read_tok,0)
-        +coalesce(r.cache_w5m_tok,0)+coalesce(r.cache_w1h_tok,0) context
+        f"""select r.prompt_id,r.model,r.agent_id,coalesce(r.input_tok,0)
+        +coalesce(r.cache_read_tok,0)+coalesce(r.cache_w5m_tok,0)
+        +coalesce(r.cache_w1h_tok,0)+coalesce(r.cache_wunknown_tok,0) context
         from v_request_cost r join session s using(session_id)
-        where {where}{project_where}{provider_where} and r.prompt_id is not null and r.agent_id is null""",
+        where {where}{project_where}{provider_where} and r.is_synthetic=0""",
         params,
     ):
+        request_contexts["sub" if row["agent_id"] is not None else "main"].append(row["context"])
+        if row["prompt_id"] is None or row["agent_id"] is not None:
+            continue
         candidate = (row["context"], _model_group(row["model"]))
         if row["prompt_id"] not in peak or candidate[0] > peak[row["prompt_id"]][0]:
             peak[row["prompt_id"]] = candidate
@@ -184,7 +191,7 @@ def query(conn, window: Window) -> DistModel:
         groups.append(("全体（対話のみ）", interactive, False))
     maximum = max((sum(prompt["cost"] for prompt in items) for _, items, _ in groups), default=0)
     quantile_max = max(
-        (_percentile([prompt["cost"] for prompt in items], 0.95) for _, items, _ in groups),
+        (_percentile([prompt["cost"] for prompt in items], 0.99) for _, items, _ in groups),
         default=0,
     )
     project_rows = []
@@ -199,6 +206,7 @@ def query(conn, window: Window) -> DistModel:
                 _bar_cell(_percentile(values, 0.5), quantile_max),
                 Cell("—") if unstable else _bar_cell(_percentile(values, 0.9), quantile_max),
                 Cell("—") if unstable else _bar_cell(_percentile(values, 0.95), quantile_max),
+                Cell("—") if unstable else _bar_cell(_percentile(values, 0.99), quantile_max),
             ]
         )
     section1 = ui.join(
@@ -212,9 +220,83 @@ def query(conn, window: Window) -> DistModel:
                     ("p50", False),
                     ("p90", False),
                     ("p95", False),
+                    ("p99", False),
                 ]
             ),
             project_rows,
+        ),
+    )
+
+    request_groups = [("全体", prompts)]
+    if not omit_interactive:
+        request_groups.append(("全体（対話のみ）", interactive))
+    request_rows = []
+    for name, items in request_groups:
+        values = [prompt["nr"] for prompt in items]
+        request_rows.append(
+            [
+                Cell(name, "left"),
+                Cell(str(len(items)), sort=len(items)),
+                *(
+                    Cell(f"{_percentile(values, quantile):.1f}")
+                    for quantile in (0.5, 0.9, 0.95, 0.99)
+                ),
+            ]
+        )
+    context_rows = []
+    for key, label in (("main", "main"), ("sub", "subエージェント")):
+        values = request_contexts[key]
+        if not values:
+            continue
+        context_rows.append(
+            [
+                Cell(label, "left"),
+                Cell(str(len(values)), sort=len(values)),
+                *(
+                    Cell(
+                        f"{_percentile(values, quantile):,.0f}", sort=_percentile(values, quantile)
+                    )
+                    for quantile in (0.5, 0.9, 0.95, 0.99)
+                ),
+            ]
+        )
+    sub_omission_note = (
+        " subエージェントrequestは0件のためsub行を省略。" if not request_contexts["sub"] else ""
+    )
+    section_requests = ui.join(
+        ui.heading(2, "リクエスト分位点"),
+        ui.heading(3, "promptあたりrequest数"),
+        ui.table(
+            _columns(
+                [
+                    ("対象", True),
+                    ("n prompts", False),
+                    ("p50", False),
+                    ("p90", False),
+                    ("p95", False),
+                    ("p99", False),
+                ]
+            ),
+            request_rows,
+        ),
+        ui.heading(3, "request実効コンテキスト（main/sub別）"),
+        ui.table(
+            _columns(
+                [
+                    ("レーン", True),
+                    ("n requests", False),
+                    ("p50", False),
+                    ("p90", False),
+                    ("p95", False),
+                    ("p99", False),
+                ]
+            ),
+            context_rows,
+        ),
+        ui.text_block(
+            "実効コンテキスト＝input＋cache read＋cache writeの合計（単位 tok）。"
+            + sub_omission_note,
+            cls="dim",
         ),
     )
 
@@ -234,12 +316,14 @@ def query(conn, window: Window) -> DistModel:
             omitted_band_count += 1
             omitted_band_exclusions += len(members) - len(interactive_members)
         else:
-            choices.append((
-                "（対話のみ）",
-                interactive_members,
-                [p for p in with_peak if not _automatic(p)],
-                [p for p in with_peak if not _automatic(p)],
-            ))
+            choices.append(
+                (
+                    "（対話のみ）",
+                    interactive_members,
+                    [p for p in with_peak if not _automatic(p)],
+                    [p for p in with_peak if not _automatic(p)],
+                )
+            )
         for label, items, population, cost_population in choices:
             models = Counter(peak[p["prompt_id"]][1] for p in items)
             main = " · ".join(f"{key} {value}" for key, value in models.most_common(2)) or "—"
@@ -365,7 +449,7 @@ def query(conn, window: Window) -> DistModel:
         f"{omitted_note}注記は機械生成。",
         cls="dim",
     )
-    body = ui.join(ui.insight(insight_text), section1, section2, section3, footer)
+    body = ui.join(ui.insight(insight_text), section1, section_requests, section2, section3, footer)
     return LegacyViewModel(
         "metsuke · プロンプト分布",
         window.label,

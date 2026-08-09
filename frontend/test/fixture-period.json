@@ -2805,6 +2805,251 @@
           }
         },
         {
+          "kind": "join",
+          "args": [
+            {
+              "kind": "heading",
+              "args": [
+                2,
+                "ツール別利用頻度"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "name",
+                    "cls": "left",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "呼出数",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "エラー数",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "変更行数計",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "result_bytes 合計",
+                    "cls": "",
+                    "sortable": 1,
+                    "sort_dir": ""
+                  }
+                ],
+                [
+                  {
+                    "cells": [
+                      {
+                        "text": "Edit",
+                        "cls": "left",
+                        "sort": "Edit",
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1",
+                        "cls": "",
+                        "sort": 1,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0",
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "12",
+                        "cls": "",
+                        "sort": 12,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "2,048",
+                        "cls": "",
+                        "sort": 2048,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "Read",
+                        "cls": "left",
+                        "sort": "Read",
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1",
+                        "cls": "",
+                        "sort": 1,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0",
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0",
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "4,096",
+                        "cls": "",
+                        "sort": 4096,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "mcp__github__search",
+                        "cls": "left",
+                        "sort": "mcp__github__search",
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1",
+                        "cls": "",
+                        "sort": 1,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1",
+                        "cls": "",
+                        "sort": 1,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0",
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "512",
+                        "cls": "",
+                        "sort": 512,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  }
+                ]
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "text_block",
+              "args": [
+                "MCPツールは mcp__ 接頭辞。"
+              ],
+              "kwargs": {
+                "cls": "dim"
+              }
+            }
+          ],
+          "kwargs": {}
+        },
+        {
           "kind": "text_block",
           "args": [
             "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として扱う。"

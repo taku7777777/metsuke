@@ -74,26 +74,22 @@ def _dashboard_page_clause(page: Page | None, tie_break: str) -> tuple[str, list
 
 
 def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
-    scoped_cte, params = scoped_requests_cte(conn, window)
+    project_mapping = ui.canonical_project_map(conn)
+    scoped_cte, params = scoped_requests_cte(conn, window, project_mapping=project_mapping)
     dominant_columns = dominant_component_sql("r")
     prompt_page_sql, prompt_page_params = _dashboard_page_clause(page, "r.prompt_id asc")
     session_page_sql, session_page_params = _dashboard_page_clause(page, "r.session_id desc")
     project_page_sql, project_page_params = _dashboard_page_clause(page, "r.project asc")
     prompt_order = (
-        prompt_page_sql
-        if page is not None
-        else " order by cost desc,prompt_id asc limit 40"
+        prompt_page_sql if page is not None else " order by cost desc,prompt_id asc limit 40"
     )
     session_order = (
-        session_page_sql
-        if page is not None
-        else " order by cost desc,session_id desc limit 30"
+        session_page_sql if page is not None else " order by cost desc,session_id desc limit 30"
     )
     project_order = project_page_sql if page is not None else " order by cost desc"
     component_names = dominant_component_names()
     component_json = ",".join(
-        f"'dominant_{name}',{json_real_sql(f'dominant_{name}')}"
-        for name in component_names
+        f"'dominant_{name}',{json_real_sql(f'dominant_{name}')}" for name in component_names
     )
     rows = conn.execute(
         f"""WITH {scoped_cte},
@@ -139,37 +135,37 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
             SELECT * FROM project_agg r{project_order}
         )
         SELECT 'totals',json_object(
-          'cost_usd',{json_real_sql('cost_usd')},
-          'cost_lo_usd',{json_real_sql('cost_lo_usd')},
-          'cost_hi_usd',{json_real_sql('cost_hi_usd')},'request_count',request_count,
+          'cost_usd',{json_real_sql("cost_usd")},
+          'cost_lo_usd',{json_real_sql("cost_lo_usd")},
+          'cost_hi_usd',{json_real_sql("cost_hi_usd")},'request_count',request_count,
           'session_count',session_count,'project_count',project_count,
           'unknown_cost_request_count',unknown_cost_request_count)
         FROM (SELECT {window_totals_sql()} FROM scoped r)
         UNION ALL
         SELECT 'prompt',json_object(
-          'prompt_id',prompt_id,'ts',{json_real_sql('ts')},
-          'cost',{json_real_sql('cost')},'nr',nr,'na',na,'intr',intr,
-          'project',project,'text',text,'dur',{json_real_sql('dur')},{component_json})
+          'prompt_id',prompt_id,'ts',{json_real_sql("ts")},
+          'cost',{json_real_sql("cost")},'nr',nr,'na',na,'intr',intr,
+          'project',project,'text',text,'dur',{json_real_sql("dur")},{component_json})
           FROM prompt_rank
         UNION ALL
         SELECT 'prompt_cost',json_object(
-          'cost',{json_real_sql('COALESCE(cost,0)')},'intr',intr)
+          'cost',{json_real_sql("COALESCE(cost,0)")},'intr',intr)
           FROM prompt_cost_agg
         UNION ALL
         SELECT 'session',json_object(
-          'session_id',session_id,'cost',{json_real_sql('cost')},
-          'first_ts',{json_real_sql('first_ts')},'dur',{json_real_sql('dur')},
+          'session_id',session_id,'cost',{json_real_sql("cost")},
+          'first_ts',{json_real_sql("first_ts")},'dur',{json_real_sql("dur")},
           'project',project,'np',np,'nr',nr) FROM session_rank
         UNION ALL
         SELECT 'session_cost',json_object(
-          'cost',{json_real_sql('COALESCE(cost,0)')}) FROM session_agg
+          'cost',{json_real_sql("COALESCE(cost,0)")}) FROM session_agg
         UNION ALL
         SELECT 'peak',json_object(
           'session_id',session_id,'prompt_id',prompt_id,'project',project,'peak',peak)
           FROM peak_agg
         UNION ALL
         SELECT 'project',json_object(
-          'project',project,'cost',{json_real_sql('cost')},
+          'project',project,'cost',{json_real_sql("cost")},
           'ns',ns,'np',np,'nr',nr) FROM project_rank""",
         [
             *params,
@@ -208,6 +204,34 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
     average_project_peak = {key: sum(values) / len(values) for key, values in project_peaks.items()}
     projects = grouped.get("project", [])
 
+    lo, hi = window.sql_bounds()
+    tool_project_expression, tool_project_params = ui.canonical_project_sql(
+        "s.project", project_mapping
+    )
+    tool_where = ""
+    tool_params: list[object] = [lo, hi]
+    if window.project is not None:
+        tool_where += f" and {tool_project_expression}=?"
+        tool_params.extend(tool_project_params)
+        tool_params.append(ui.canonical_project(window.project, project_mapping))
+    if window.provider is not None:
+        tool_where += (
+            " and exists (select 1 from request tr where tr.request_id=tc.request_id"
+            " and tr.provider=?)"
+        )
+        tool_params.append(window.provider)
+    tools = conn.execute(
+        f"""select coalesce(tc.name,'—') name,count(*) calls,
+        sum(coalesce(tc.is_error,0)=1) errors,
+        sum(coalesce(tc.lines_changed,0)) lines_changed,
+        sum(coalesce(tc.result_bytes,0)) result_bytes
+        from tool_call tc left join session s on s.session_id=tc.session_id
+        where datetime(tc.ts,'unixepoch','localtime')>=?
+          and datetime(tc.ts,'unixepoch','localtime')<?{tool_where}
+        group by tc.name order by calls desc,name asc limit 15""",
+        tool_params,
+    ).fetchall()
+
     names = component_names
     attributed = sum(all_prompt_costs)
     maximum = _maximum_cost(prompts)
@@ -217,9 +241,7 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
     for index, row in enumerate(prompts, first_rank):
         if row["cost"] is not None:
             running += row["cost"]
-        dominant = dominant_component_name(
-            {name: row[f"dominant_{name}"] for name in names}
-        )
+        dominant = dominant_component_name({name: row[f"dominant_{name}"] for name in names})
         full = (row["text"] or "").replace("\n", " ")
         text = full[:60] + ("…" if len(full) > 60 else "")
         cumulative = running / attributed * 100 if attributed else 0
@@ -433,6 +455,32 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
         ui.code(f"metsuke explain {'<'}prompt>"),
         ui.plain("=1プロンプトのコスト内訳を見る"),
     )
+    tool_rows = [
+        [
+            Cell(row["name"], "left", sort=row["name"]),
+            Cell(str(row["calls"]), sort=row["calls"]),
+            Cell(str(row["errors"]), sort=row["errors"]),
+            Cell(f"{row['lines_changed']:,}", sort=row["lines_changed"]),
+            Cell(f"{row['result_bytes']:,}", sort=row["result_bytes"]),
+        ]
+        for row in tools
+    ]
+    tool_section = ui.join(
+        ui.heading(2, "ツール別利用頻度"),
+        ui.table(
+            _columns(
+                [
+                    ("name", 1, 1),
+                    ("呼出数", 0, 1),
+                    ("エラー数", 0, 1),
+                    ("変更行数計", 0, 1),
+                    ("result_bytes 合計", 0, 1),
+                ]
+            ),
+            tool_rows,
+        ),
+        ui.text_block("MCPツールは mcp__ 接頭辞。", cls="dim"),
+    )
     body = ui.join(
         ui.tabs(
             "v1",
@@ -442,6 +490,7 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
         ui.panel("v1", "s", session_body, active=True),
         ui.panel("v1", "p", prompt_body, active=False),
         ui.panel("v1", "j", project_body, active=False),
+        tool_section,
         ui.text_block(
             "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として扱う。",
             cls="dim",

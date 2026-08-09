@@ -108,6 +108,13 @@
     "$0.33",
     "200k",
     "metsuke view period --from 2026-07-07 --to 2026-07-20 --project </script><script>alert(1)</script>\"><img src=x onerror=alert(1)>",
+    "ツール別利用頻度",
+    "name",
+    "呼出数",
+    "エラー数",
+    "変更行数計",
+    "result_bytes 合計",
+    "MCPツールは mcp__ 接頭辞。",
     "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として扱う。"
   ],
   "tables": [
@@ -363,6 +370,16 @@
           }
         ]
       ]
+    },
+    {
+      "headers": [
+        "name",
+        "呼出数",
+        "エラー数",
+        "変更行数計",
+        "result_bytes 合計"
+      ],
+      "rows": []
     }
   ],
   "charts": [],

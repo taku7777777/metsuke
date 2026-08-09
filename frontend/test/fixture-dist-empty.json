@@ -85,6 +85,12 @@
                     "cls": "",
                     "sortable": false,
                     "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
                   }
                 ],
                 [
@@ -107,6 +113,20 @@
                         "sort": 0,
                         "title": null,
                         "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": {
+                          "raw": 0,
+                          "display": "$0.00"
+                        },
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": 0,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -250,6 +270,20 @@
                         "clip": "",
                         "dot": null,
                         "warn": false
+                      },
+                      {
+                        "text": {
+                          "raw": 0,
+                          "display": "$0.00"
+                        },
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": 0,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
                       }
                     ],
                     "highlight": false
@@ -258,6 +292,211 @@
               ],
               "kwargs": {
                 "foot": null
+              }
+            }
+          ],
+          "kwargs": {}
+        },
+        {
+          "kind": "join",
+          "args": [
+            {
+              "kind": "heading",
+              "args": [
+                2,
+                "リクエスト分位点"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "heading",
+              "args": [
+                3,
+                "promptあたりrequest数"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "対象",
+                    "cls": "left",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "n prompts",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p50",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p90",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p95",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  }
+                ],
+                [
+                  {
+                    "cells": [
+                      {
+                        "text": "全体",
+                        "cls": "left",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0",
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "0.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  }
+                ]
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "heading",
+              "args": [
+                3,
+                "request実効コンテキスト（main/sub別）"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "レーン",
+                    "cls": "left",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "n requests",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p50",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p90",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p95",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  }
+                ],
+                []
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "text_block",
+              "args": [
+                "実効コンテキスト＝input＋cache read＋cache writeの合計（単位 tok）。 subエージェントrequestは0件のためsub行を省略。"
+              ],
+              "kwargs": {
+                "cls": "dim"
               }
             }
           ],

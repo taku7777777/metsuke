@@ -252,12 +252,17 @@ def query(conn, window: Window) -> CacheModel:
         else 0
     )
     rebuild = sum(amounts.values())
+    idle_count = sum(sum(values) for values in loss_idle.values())
+    idle_cost = sum(sum(values) for values in cost_idle.values())
     breakdown = " / ".join(
         f"{'未分類' if key == 'unknown' else key} {ui.money(amounts[key])}" for key in CAUSE
     )
     coverage = classified / len(events) * 100 if events else 0
     insight = ui.insight(
-        f"⚡再構築費 推定{ui.money(rebuild)}（原因別: {breakdown}） · 分類カバレッジ {coverage:.1f}%（件数ベース） · {ui.project_name(repeat_project)} 直近4週ttl_expiry {repeat}回"
+        f"⚡再構築費 推定{ui.money(rebuild)}（原因別: {breakdown}） · "
+        f"放置起因(gap≥5分) {idle_count / count:.1f}回/日・${idle_cost / count:.1f}/日 · "
+        f"分類カバレッジ {coverage:.1f}%（件数ベース） · "
+        f"{ui.project_name(repeat_project)} 直近4週ttl_expiry {repeat}回"
     )
     hook_start = conn.execute("SELECT MIN(ts) FROM hook_event").fetchone()[0]
     pre_hook = sum(row["ts"] < hook_start for row in events) if hook_start is not None else 0
@@ -287,19 +292,13 @@ def query(conn, window: Window) -> CacheModel:
         unit = "再構築費" if money_values else "件数"
         return ui.join(
             ui.heading(2, f"日次⚡{unit}（喪失・放置起因 ≥5分間隔）"),
-            ui.card(
-                ui.stacked_bars(days, series[0], CAUSE, height=240, money_values=money_values)
-            ),
+            ui.card(ui.stacked_bars(days, series[0], CAUSE, height=240, money_values=money_values)),
             ui.text_block(prefix + idle_note, cls="dim"),
             ui.heading(2, f"日次⚡{unit}（喪失・活動中 <5分間隔＝会話キャッシュ全リセット）"),
-            ui.card(
-                ui.stacked_bars(days, series[1], CAUSE, height=240, money_values=money_values)
-            ),
+            ui.card(ui.stacked_bars(days, series[1], CAUSE, height=240, money_values=money_values)),
             ui.text_block(prefix + active_note, cls="dim"),
             ui.heading(2, f"日次⚡{unit}（増加・参考／損失ではない）"),
-            ui.card(
-                ui.stacked_bars(days, series[2], CAUSE, height=240, money_values=money_values)
-            ),
+            ui.card(ui.stacked_bars(days, series[2], CAUSE, height=240, money_values=money_values)),
             ui.text_block(prefix + growth_note, cls="dim"),
         )
 

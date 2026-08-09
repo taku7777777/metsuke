@@ -85,6 +85,12 @@
                     "cls": "",
                     "sortable": false,
                     "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
                   }
                 ],
                 [
@@ -134,7 +140,18 @@
                         "cls": "",
                         "sort": 5.287749,
                         "title": null,
-                        "bar": 0.5379562039117234,
+                        "bar": 0.5167336631739892,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "—",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -211,7 +228,18 @@
                         "cls": "",
                         "sort": 2.987475,
                         "title": null,
-                        "bar": 0.3039347575463919,
+                        "bar": 0.2919444361656942,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "—",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -288,7 +316,18 @@
                         "cls": "",
                         "sort": 0.6892414,
                         "title": null,
-                        "bar": 0.07012089399909144,
+                        "bar": 0.06735460276824198,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "—",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -365,7 +404,18 @@
                         "cls": "",
                         "sort": 0.047568,
                         "title": null,
-                        "bar": 0.004839393985545241,
+                        "bar": 0.004648478377067504,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "—",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -415,6 +465,20 @@
                         "sort": 0,
                         "title": null,
                         "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": {
+                          "raw": 0,
+                          "display": "$0.00"
+                        },
+                        "cls": "",
+                        "sort": 0,
+                        "title": null,
+                        "bar": 0.0,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -525,7 +589,7 @@
                         "cls": "",
                         "sort": 0.6892414,
                         "title": null,
-                        "bar": 0.07012089399909144,
+                        "bar": 0.06735460276824198,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -539,7 +603,7 @@
                         "cls": "",
                         "sort": 7.973024999999999,
                         "title": null,
-                        "bar": 0.8111463427430592,
+                        "bar": 0.7791463654624671,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -553,7 +617,21 @@
                         "cls": "",
                         "sort": 9.153487499999997,
                         "title": null,
-                        "bar": 0.9312422711542114,
+                        "bar": 0.8945044718825191,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": {
+                          "raw": 10.097857499999998,
+                          "display": "$10.10"
+                        },
+                        "cls": "",
+                        "sort": 10.097857499999998,
+                        "title": null,
+                        "bar": 0.9867909570185611,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -608,7 +686,7 @@
                         "cls": "",
                         "sort": 0.9223928,
                         "title": null,
-                        "bar": 0.09384086294631337,
+                        "bar": 0.09013881151115773,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -622,7 +700,7 @@
                         "cls": "",
                         "sort": 8.310300000000002,
                         "title": null,
-                        "bar": 0.8454594651462458,
+                        "bar": 0.8121058244396251,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -636,7 +714,21 @@
                         "cls": "",
                         "sort": 9.322124999999998,
                         "title": null,
-                        "bar": 0.9483988323558047,
+                        "bar": 0.9109842013710981,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": {
+                          "raw": 10.131584999999998,
+                          "display": "$10.13"
+                        },
+                        "cls": "",
+                        "sort": 10.131584999999998,
+                        "title": null,
+                        "bar": 0.9900869029162769,
                         "content": null,
                         "clip": "",
                         "dot": null,
@@ -649,6 +741,425 @@
               ],
               "kwargs": {
                 "foot": null
+              }
+            }
+          ],
+          "kwargs": {}
+        },
+        {
+          "kind": "join",
+          "args": [
+            {
+              "kind": "heading",
+              "args": [
+                2,
+                "リクエスト分位点"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "heading",
+              "args": [
+                3,
+                "promptあたりrequest数"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "対象",
+                    "cls": "left",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "n prompts",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p50",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p90",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p95",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  }
+                ],
+                [
+                  {
+                    "cells": [
+                      {
+                        "text": "全体",
+                        "cls": "left",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "8",
+                        "cls": "",
+                        "sort": 8,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.3",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.6",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.9",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "全体（対話のみ）",
+                        "cls": "left",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "7",
+                        "cls": "",
+                        "sort": 7,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.0",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.4",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.7",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1.9",
+                        "cls": "",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  }
+                ]
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "heading",
+              "args": [
+                3,
+                "request実効コンテキスト（main/sub別）"
+              ],
+              "kwargs": {}
+            },
+            {
+              "kind": "table",
+              "args": [
+                [
+                  {
+                    "label": "レーン",
+                    "cls": "left",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "n requests",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p50",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p90",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p95",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  },
+                  {
+                    "label": "p99",
+                    "cls": "",
+                    "sortable": false,
+                    "sort_dir": ""
+                  }
+                ],
+                [
+                  {
+                    "cells": [
+                      {
+                        "text": "main",
+                        "cls": "left",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "8",
+                        "cls": "",
+                        "sort": 8,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "310,570",
+                        "cls": "",
+                        "sort": 310570.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "909,795",
+                        "cls": "",
+                        "sort": 909795.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1,036,442",
+                        "cls": "",
+                        "sort": 1036442.4999999998,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1,137,760",
+                        "cls": "",
+                        "sort": 1137760.5,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  },
+                  {
+                    "cells": [
+                      {
+                        "text": "subエージェント",
+                        "cls": "left",
+                        "sort": null,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "1",
+                        "cls": "",
+                        "sort": 1,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "150,208",
+                        "cls": "",
+                        "sort": 150208.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "150,208",
+                        "cls": "",
+                        "sort": 150208.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "150,208",
+                        "cls": "",
+                        "sort": 150208.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      },
+                      {
+                        "text": "150,208",
+                        "cls": "",
+                        "sort": 150208.0,
+                        "title": null,
+                        "bar": null,
+                        "content": null,
+                        "clip": "",
+                        "dot": null,
+                        "warn": false
+                      }
+                    ],
+                    "highlight": false
+                  }
+                ]
+              ],
+              "kwargs": {
+                "foot": null
+              }
+            },
+            {
+              "kind": "text_block",
+              "args": [
+                "実効コンテキスト＝input＋cache read＋cache writeの合計（単位 tok）。"
+              ],
+              "kwargs": {
+                "cls": "dim"
               }
             }
           ],

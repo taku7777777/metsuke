@@ -539,10 +539,11 @@ def test_trend_has_all_panels_charts_tables_and_drilldown(view_env):
     assert path is not None
     html = path.read_text()
     # Charts carry class="chart"; the inline swatch/bar cell SVGs do not.
-    assert html.count('<svg class="chart" ') == 30
+    assert html.count('<svg class="chart" ') == 33
     assert html.count("<table>") == 3
     assert "① 総量" in html and "② 分布形の推移（対話のみ）" in html
     assert "③ 行動イベントの推移" in html and "④ 挙動サマリ（グラフ＋表）" in html
+    assert "sub（委任先モデル）" in html
     assert "metsuke view period --from" in html
 
 
