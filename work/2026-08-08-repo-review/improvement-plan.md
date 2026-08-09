@@ -74,12 +74,27 @@ ingest⇄derive の循環を避けるため config.py へ移した(ingest から
 運用に載せる or 手順4を「task なしのマクロ比較」へ緩める判断をする、の2点を先に
 片付けないと形式的に完走できない。(b) はユーザーの運用判断。
 
-### 点検中の副次発見(要フォローアップ)
+### 点検中の副次発見(2026-08-09 調査・修正実施)
 
-1. **quarantine_7d = 3**: `ValueError('Codex session_meta id does not match rollout path')`。
-   Codex 取込が実運用で未知形状に遭遇している。quarantine 機構は設計どおり機能
-   (落とさず退避)。原因調査タスクを起こすべき。
-2. **ledger_freshness_openai = fail(約15時間)**: 散発利用の provider に対して
-   鮮度閾値が厳しすぎる可能性。単に Codex を15時間使っていないだけなら誤警報で、
-   ナッジ疲れ(05-risks)を招く。閾値の provider 別調整か「直近に利用実績がある
-   場合のみ監視」への変更を検討。
+1. **quarantine_7d = 3 → 原因確定・修正**: 3件はすべて同一セッション
+   `019f8ecc-797d…` の **fork/resume 継続ファイル**(ファイル名 uuid は新規、
+   `session_meta.payload.id` は元スレッド)。継続ファイルは共有プレフィックスの
+   `token_count` を再記録しており(先頭イベントの累積 total が原本と完全一致)、
+   現行のパス由来 ID では **98 requests が別スレッドとして計上済み**(session 行
+   なしの孤児・プレフィックス分は二重計上)。修正: 識別子を `payload.id` 基準へ
+   統一(プレフィックスは同一 request_id へ自動畳み込み)・PARSER_VERSION 18。
+   **実台帳への反映には `metsuke rebuild` が必要**(ユーザー実行)。
+2. **ledger_freshness_openai = fail(約15時間) → 誤警報と確定・修正**: 壁時計の
+   provider 別鮮度は「利用が空いた」と「取込停止」を区別できない。provider 行は
+   参考値(warn 止まり)へ緩め、代わりに本物の停止を検知する
+   **取込遅延検知(rollout mtime が ledger 反映より30分先行で fail)** を
+   doctor と state(statusline ⚠経路)へ追加。
+
+## 6. 追記(2026-08-09・ユーザー指示による第2ラウンド)
+
+- ADR 0013 は「受信・集約基盤は作らない」がユーザーの過去の選択の誤解と判明し、
+  条件付き許容(必要性・価値・保守面積を個別 ADR で確定してから作ってよい)へ是正
+  (`2a0bf16`)。
+- 副次発見2件は調査の上で修正を実装(`589f357`・実装 Codex/レビュー Claude・513テスト緑)。
+  **残タスク: 実台帳の fork 二重計上の遡及修正には `metsuke rebuild` の実行が必要**
+  (writer lock と稼働中セッションの兼ね合いはユーザーが時機を選ぶ)。
