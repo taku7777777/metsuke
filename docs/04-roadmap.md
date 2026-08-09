@@ -153,7 +153,12 @@ J1/J5 の深掘り。ADR 0006（ADR 0003 の予約経路の発動 — 常設サ�
 1. 作業開始時に `metsuke task start`、終了時に outcome / quality / rework を記録する。
 2. TTL施策はmarkerを1本だけ開き、休暇・Claude Code更新・モデル/設定変更をregime_eventへ記録する。
 3. 毎週 `metsuke nudges` でunknown率を確認する。conversionより先に観測率の低さを直す。
+   （2026-08-09 実測: ttl_prenotify が30発中観測0=全件 rule_not_measured。観測述語の修正を
+   conversion 判断より先行するタスクとして起票済み）
 4. 28日後、task outcome付与率80%以上を確認して同category内の費用/品質/手戻りを比較する。
+   （2026-08-09 決定: task記録が未運用のため本手順はスキップし、markerの前後マクロ比較と
+   regime_event 併読で判定する。手動のtask記録儀式は vision の「データ入力儀式は月1回以下」
+   と衝突するため導入しない）
 5. `metsuke ttl-review --days 28` が deprioritize ならTTL通知を縮小候補、continue_experimentなら継続候補とする。
    分類は因果保証ではないため、marker前後とregime_eventを併読して人間が最終決定する。
 
