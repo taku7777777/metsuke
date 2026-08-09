@@ -25,7 +25,7 @@ MODEL_GOLDEN_SHA256 = {
     "period": "49a36abdec1f223e175a04c578c9c275ab19cea49633b9485d1ad2d0c61ef42e",
     "trend": "212455a6e90d8f7aea9ebed59353708a9bcd55c28e8cf10d93a2ff0f5136b91e",
     "cache": "298fe9acd27ef6b7467c9c9b1298fb8ac9f9c203de671abe10b8f39f820a5709",
-    "dist": "6e7734680e7967090d8ea53ec4f47ca3896d55604f2e08745c0f801a7cc08436",
+    "dist": "b77b457faad15e6b5c5be2a255d765f1e5ea732fe04787f548ee500541cb027c",
 }
 
 
@@ -190,6 +190,7 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
     ]
     assert model.kpis[0].value == pytest.approx(0.946755)
     assert model.kpis[0].display == "$0.95"
+    assert model.kpis[0].subdisplay is None
     assert model.kpis[0].comparison.display == "比較不能"
     assert [part.name for part in model.cost_parts] == [
         "input",
@@ -200,7 +201,19 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
         "server_tool",
     ]
     assert [item.prompt_id for item in model.top_prompts] == ["p2", "p<!--canary"]
+    assert model.top_prompt_count == 2
+    assert model.prompt_total_amount.raw == pytest.approx(
+        sum(item.amount.raw for item in model.top_prompts)
+    )
     assert [item.session_id for item in model.top_sessions] == ["s2", "s1"]
+    assert model.top_session_count == 2
+    assert model.session_total_amount.raw == pytest.approx(
+        sum(item.amount.raw for item in model.top_sessions)
+    )
+    assert [item.label for item in model.next_checks[:2]] == [
+        "最大コストprompt",
+        "最大コストsession",
+    ]
     # daily_costs is now a fixed 31-day context window with the selected range
     # flagged; the selected days are exactly the queried window and, being the same
     # rows under the same filter, conserve the total-cost KPI exactly.
@@ -213,6 +226,31 @@ def test_overview_model_has_kpis_parts_rankings_and_previous_comparison(model_en
     )
     assert model.unknown_cost_request_count == 0
     json.dumps(to_jsonable(model), ensure_ascii=False)
+
+    # Overview rankings are deliberately focused independently of the shared page size.
+    focused = overview.query(conn, FIXTURE_WINDOW, Page(limit=1))
+    assert len(focused.top_prompts) == 2
+    assert len(focused.top_sessions) == 2
+
+
+def test_dist_interactive_redundancy_thresholds():
+    prompts = [{"cost": 100.0} for _ in range(200)]
+    assert dist._interactive_is_redundant(prompts, prompts[:-1])
+    assert not dist._interactive_is_redundant(prompts, prompts[:-10])
+    shifted = [{"cost": prompt["cost"] * 0.98} for prompt in prompts]
+    assert not dist._interactive_is_redundant(prompts, shifted)
+
+
+def test_dist_redundancy_ignores_population_share_denominators():
+    band = [{"cost": 12.0} for _ in range(39)]
+    all_population = [*band, *({"cost": 1.0} for _ in range(454))]
+    interactive_population = [*band, *({"cost": 1.0} for _ in range(442))]
+    all_share = len(band) / len(all_population)
+    interactive_share = len(band) / len(interactive_population)
+    assert abs(all_share - interactive_share) / interactive_share > 0.01
+    # The paired band's raw n/cost/quantiles are identical; differing population
+    # denominators and their derived shares must not keep the duplicate row alive.
+    assert dist._interactive_is_redundant(band, band)
 
 
 def test_overview_provider_breakdown_and_filter(model_env):
@@ -266,8 +304,8 @@ def test_dashboard_totals_show_unknown_ttl_range(model_env):
     previous_totals = query_window_totals(conn, FIXTURE_WINDOW.previous())
     assert cost.value == pytest.approx(totals.cost_lo_usd)
     assert cost.comparison.previous == pytest.approx(previous_totals.cost_lo_usd)
-    assert cost.display == (
-        f"${totals.cost_lo_usd:,.2f}+"
+    assert cost.display == f"${totals.cost_lo_usd:,.2f}+"
+    assert cost.subdisplay == (
         f"（TTL不明の上限 ${totals.cost_hi_usd:,.2f}"
         f" · TTL既知分 ${totals.cost_usd:,.2f}）"
     )
@@ -550,10 +588,7 @@ def test_dashboard_page_uses_bound_limit_offset_without_changing_legacy_defaults
     # the independent 31-day context-window scan (different date bounds) that feeds
     # the daily chart. Both live in the same single execute().
     assert overview_calls.calls[1][0].lower().count("from v_request_cost") == 2
-    ranking_calls = [
-        (sql, parameters)
-        for sql, parameters in overview_calls.calls
-        if "limit ? offset ?" in sql.lower()
-    ]
-    assert len(ranking_calls) == 1
-    assert ranking_calls[0][1][-4:] == (1, 1, 1, 1)
+    overview_sql = overview_calls.calls[1][0].lower()
+    assert "select * from prompt_rank order by cost desc,prompt_id asc limit 5" in overview_sql
+    assert "select * from session_rank order by cost desc,session_id desc limit 5" in overview_sql
+    assert "limit ? offset ?" not in overview_sql

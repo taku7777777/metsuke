@@ -19,7 +19,11 @@ from .common import (
     scoped_requests_cte,
     window_totals_sql,
 )
+from .prompt import dominant_component_name, dominant_component_sql
 from .prompt_kpi import prompt_kpi_sql
+
+
+OVERVIEW_RANK_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,7 @@ class Kpi:
     name: str
     value: float | int
     display: str
+    subdisplay: str | None
     comparison: Comparison
 
 
@@ -61,6 +66,7 @@ class RankedPrompt:
     request_count: int
     context_peak: int
     amount: Money
+    dominant_term: str
 
 
 @dataclass(frozen=True)
@@ -72,6 +78,7 @@ class RankedSession:
     request_count: int
     prompt_count: int
     amount: Money
+    cache_rebuild_amount: Money
 
 
 @dataclass(frozen=True)
@@ -79,6 +86,15 @@ class CacheRebuild:
     cause: str
     request_count: int
     amount: Money
+
+
+@dataclass(frozen=True)
+class NextCheck:
+    kind: str
+    target_id: str
+    amount: Money
+    label: str
+    note: str
 
 
 @dataclass(frozen=True)
@@ -91,8 +107,13 @@ class OverviewModel:
     cost_parts: tuple[CostPart, ...]
     provider_costs: tuple[CostPart, ...]
     top_prompts: tuple[RankedPrompt, ...]
+    top_prompt_count: int
+    prompt_total_amount: Money
     top_sessions: tuple[RankedSession, ...]
+    top_session_count: int
+    session_total_amount: Money
     cache_rebuilds: tuple[CacheRebuild, ...]
+    next_checks: tuple[NextCheck, ...]
     unknown_cost_request_count: int
     assumed_price_cost: Money
     assumed_price_models: tuple[str, ...]
@@ -118,15 +139,6 @@ def _comparison(current: float | int, previous: float | int) -> Comparison:
     return Comparison(current, previous, change, f"{change:+.1f}%")
 
 
-def _page_clause(page: Page | None, tie_break: str) -> tuple[str, list[int]]:
-    if page is None:
-        return "", []
-    if page.sort != "cost":
-        raise ValueError("overview currently supports cost sorting only")
-    direction = "DESC" if page.order == "desc" else "ASC"
-    return f" ORDER BY cost {direction},{tie_break} LIMIT ? OFFSET ?", [page.limit, page.offset]
-
-
 def _context_window(window: Window, today: dt.date) -> tuple[dt.date, dt.date]:
     """31 consecutive days centred on the selection midpoint, right-capped at today.
 
@@ -143,6 +155,8 @@ def _context_window(window: Window, today: dt.date) -> tuple[dt.date, dt.date]:
 def query(
     conn, window: Window, page: Page | None = None, *, today: dt.date | None = None
 ) -> OverviewModel:
+    if page is not None and page.sort != "cost":
+        raise ValueError("overview currently supports cost sorting only")
     previous = window.previous()
     current_lower = window.sql_bounds()[0]
     if today is None:
@@ -169,16 +183,6 @@ def query(
         window,
         include_previous=True,
         project_mapping=project_mapping,
-    )
-    prompt_page_sql, prompt_page_params = _page_clause(page, "r.prompt_id ASC")
-    session_page_sql, session_page_params = _page_clause(page, "r.session_id DESC")
-    prompt_order = (
-        prompt_page_sql if page is not None else " ORDER BY cost DESC,r.prompt_id ASC LIMIT 40"
-    )
-    session_order = (
-        session_page_sql
-        if page is not None
-        else " ORDER BY cost DESC,r.session_id DESC LIMIT 40"
     )
     rows = conn.execute(
         f"""WITH RECURSIVE {scoped_cte},
@@ -213,17 +217,33 @@ def query(
               MIN(r.ts) ts,MAX(p.text) text,COUNT(*) requests,
               MAX(COALESCE(r.input_tok,0)+COALESCE(r.cache_read_tok,0)
                   +COALESCE(r.cache_w5m_tok,0)+COALESCE(r.cache_w1h_tok,0)) peak,
-              SUM(r.cost_usd) cost
+              SUM(r.cost_usd) cost,{dominant_component_sql()}
             FROM current r LEFT JOIN prompt p USING(prompt_id)
             WHERE r.prompt_id IS NOT NULL AND r.scoped_session_id IS NOT NULL
-            GROUP BY r.prompt_id{prompt_order}
+            GROUP BY r.prompt_id
         ),
         session_rank AS MATERIALIZED (
             SELECT r.session_id,r.scoped_project project,MIN(r.ts) first_ts,
               MAX(r.ts) last_ts,COUNT(*) requests,
-              COUNT(DISTINCT r.prompt_id) prompts,SUM(r.cost_usd) cost
+              COUNT(DISTINCT r.prompt_id) prompts,SUM(r.cost_usd) cost,
+              COALESCE(SUM(r.cache_write_usd),0) cache_rebuild_cost
             FROM current r WHERE r.scoped_session_id IS NOT NULL
-            GROUP BY r.session_id{session_order}
+            GROUP BY r.session_id
+        ),
+        top_prompts AS MATERIALIZED (
+            SELECT * FROM prompt_rank ORDER BY cost DESC,prompt_id ASC LIMIT {OVERVIEW_RANK_LIMIT}
+        ),
+        top_sessions AS MATERIALIZED (
+            SELECT * FROM session_rank ORDER BY cost DESC,session_id DESC LIMIT {OVERVIEW_RANK_LIMIT}
+        ),
+        cache_session AS MATERIALIZED (
+            SELECT * FROM session_rank WHERE cache_rebuild_cost>0
+            ORDER BY cache_rebuild_cost DESC,session_id DESC LIMIT 1
+        ),
+        rank_totals AS MATERIALIZED (
+            SELECT
+              COALESCE((SELECT SUM(cost) FROM prompt_rank),0) prompt_cost,
+              COALESCE((SELECT SUM(cost) FROM session_rank),0) session_cost
         ),
         cache_rank AS MATERIALIZED (
             SELECT ci.cause,COUNT(*) requests,COALESCE(SUM(r.cache_write_usd),0) cost
@@ -278,17 +298,32 @@ def query(
           'day',day,'cost',{json_real_sql('cost')},
           'requests',requests,'known_costs',known_costs) FROM context_daily
         UNION ALL
+        SELECT 'rank_totals',json_object(
+          'prompt_cost',{json_real_sql('prompt_cost')},
+          'session_cost',{json_real_sql('session_cost')})
+        FROM rank_totals
+        UNION ALL
         SELECT 'prompt',json_object(
           'prompt_id',prompt_id,'session_id',session_id,'project',project,
           'ts',{json_real_sql('ts')},'text',text,'requests',requests,'peak',peak,
-          'cost',{json_real_sql('cost')})
-        FROM prompt_rank
+          'cost',{json_real_sql('cost')},
+          'dominant_cache_read',{json_real_sql('dominant_cache_read')},
+          'dominant_cache_creation',{json_real_sql('dominant_cache_creation')},
+          'dominant_output',{json_real_sql('dominant_output')},
+          'dominant_input',{json_real_sql('dominant_input')},
+          'dominant_server_tool',{json_real_sql('dominant_server_tool')})
+        FROM top_prompts
         UNION ALL
         SELECT 'session',json_object(
           'session_id',session_id,'project',project,
           'first_ts',{json_real_sql('first_ts')},'last_ts',{json_real_sql('last_ts')},
-          'requests',requests,'prompts',prompts,'cost',{json_real_sql('cost')})
-        FROM session_rank
+          'requests',requests,'prompts',prompts,'cost',{json_real_sql('cost')},
+          'cache_rebuild_cost',{json_real_sql('cache_rebuild_cost')})
+        FROM top_sessions
+        UNION ALL
+        SELECT 'cache_session',json_object(
+          'session_id',session_id,'cache_rebuild_cost',{json_real_sql('cache_rebuild_cost')})
+        FROM cache_session
         UNION ALL
         SELECT 'cache',json_object(
           'cause',cause,'requests',requests,'cost',{json_real_sql('cost')})
@@ -303,8 +338,6 @@ def query(
             *context_provider_params,
             current_lower,
             current_lower,
-            *prompt_page_params,
-            *session_page_params,
         ],
     ).fetchall()
     grouped: dict[str, list[dict]] = {}
@@ -325,14 +358,23 @@ def query(
         "cache_w1h",
         "server_tool",
     )
-    restore_json_reals(grouped.get("prompt", []), "ts", "cost")
-    restore_json_reals(grouped.get("session", []), "first_ts", "last_ts", "cost")
+    restore_json_reals(
+        grouped.get("prompt", []),
+        "ts", "cost", "dominant_cache_read", "dominant_cache_creation",
+        "dominant_output", "dominant_input", "dominant_server_tool",
+    )
+    restore_json_reals(
+        grouped.get("session", []), "first_ts", "last_ts", "cost", "cache_rebuild_cost"
+    )
+    restore_json_reals(grouped.get("cache_session", []), "cache_rebuild_cost")
+    restore_json_reals(grouped["rank_totals"], "prompt_cost", "session_cost")
     restore_json_reals(grouped.get("cache", []), "cost")
     restore_json_reals(grouped.get("context", []), "cost")
     restore_json_reals(grouped.get("provider", []), "cost")
     restore_json_reals(grouped.get("assumed", []), "cost")
     current_totals = _totals(grouped["current_totals"][0])
     previous_totals = _totals(grouped["previous_totals"][0])
+    rank_totals = grouped["rank_totals"][0]
     kpis = []
     labels = {
         "cost": "API換算コスト",
@@ -348,17 +390,19 @@ def query(
             if current_totals["cost_hi"] > value:
                 value = current_totals["cost_lo"]
                 shown = Money.from_raw(float(value)).display + "+"
-                shown += (
+                subdisplay = (
                     f"（TTL不明の上限 {Money.from_raw(float(current_totals['cost_hi'])).display}"
                     f" · TTL既知分 {Money.from_raw(float(current_totals['cost'])).display}）"
                 )
             else:
                 shown = Money.from_raw(float(value)).display
+                subdisplay = None
             if previous_totals["cost_hi"] > previous_value:
                 previous_value = previous_totals["cost_lo"]
         else:
             shown = f"{value:,}"
-        kpis.append(Kpi(labels[key], value, shown, _comparison(value, previous_value)))
+            subdisplay = None
+        kpis.append(Kpi(labels[key], value, shown, subdisplay, _comparison(value, previous_value)))
 
     parts = grouped["parts"][0]
     cost_parts = tuple(
@@ -399,6 +443,7 @@ def query(
         )
     )
 
+    prompt_rows = grouped.get("prompt", [])
     top_prompts = tuple(
         RankedPrompt(
             row["prompt_id"],
@@ -409,8 +454,16 @@ def query(
             row["requests"],
             row["peak"],
             Money.from_raw(row["cost"]),
+            dominant_component_name(
+                {
+                    name: row[f"dominant_{name}"]
+                    for name in (
+                        "cache_read", "cache_creation", "output", "input", "server_tool"
+                    )
+                }
+            ),
         )
-        for row in grouped.get("prompt", [])
+        for row in prompt_rows
     )
     top_sessions = tuple(
         RankedSession(
@@ -421,6 +474,7 @@ def query(
             row["requests"],
             row["prompts"],
             Money.from_raw(row["cost"]),
+            Money.from_raw(row["cache_rebuild_cost"]),
         )
         for row in grouped.get("session", [])
     )
@@ -428,6 +482,34 @@ def query(
         CacheRebuild(row["cause"], row["requests"], Money.from_raw(row["cost"]))
         for row in grouped.get("cache", [])
     )
+    next_checks: list[NextCheck] = []
+    if top_prompts:
+        item = top_prompts[0]
+        next_checks.append(
+            NextCheck(
+                "prompt", item.prompt_id, item.amount, "最大コストprompt",
+                f"支配費目 {item.dominant_term}",
+            )
+        )
+    if top_sessions:
+        item = top_sessions[0]
+        next_checks.append(
+            NextCheck(
+                "session", item.session_id, item.amount, "最大コストsession",
+                "期間内で最大コスト",
+            )
+        )
+    if grouped.get("cache_session"):
+        item = grouped["cache_session"][0]
+        next_checks.append(
+            NextCheck(
+                "session",
+                item["session_id"],
+                Money.from_raw(item["cache_rebuild_cost"]),
+                "cache再作成の最大事例",
+                "session内のcache作成費が最大",
+            )
+        )
     return OverviewModel(
         window,
         previous,
@@ -437,8 +519,13 @@ def query(
         cost_parts,
         provider_costs,
         top_prompts,
+        int(current_totals["prompts"]),
+        Money.from_raw(rank_totals["prompt_cost"]),
         top_sessions,
+        int(current_totals["sessions"]),
+        Money.from_raw(rank_totals["session_cost"]),
         cache_rebuilds,
+        tuple(next_checks),
         int(current_totals["unknown"]),
         Money.from_raw(assumed["cost"]),
         tuple(sorted(filter(None, assumed["models"].split(",")))),

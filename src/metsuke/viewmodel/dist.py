@@ -8,6 +8,9 @@ from .common import Cell, Column, LegacyViewModel, Window
 
 DistModel = LegacyViewModel
 
+INTERACTIVE_STAT_RELATIVE_THRESHOLD = 0.01
+INTERACTIVE_COUNT_RELATIVE_THRESHOLD = 0.05
+
 
 def _model_group(value: str | None) -> str:
     lowered = (value or "").lower()
@@ -30,6 +33,31 @@ def _percentile(values, quantile: float) -> float:
     lower = int(point)
     upper = min(lower + 1, len(ordered) - 1)
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (point - lower)
+
+
+def _relative_difference(left: float, right: float) -> float:
+    scale = max(abs(left), abs(right))
+    return abs(left - right) / scale if scale else 0.0
+
+
+def _interactive_is_redundant(all_prompts: list[dict], interactive: list[dict]) -> bool:
+    if not all_prompts:
+        return True
+    if (len(all_prompts) - len(interactive)) / len(all_prompts) >= INTERACTIVE_COUNT_RELATIVE_THRESHOLD:
+        return False
+    all_costs = [prompt["cost"] for prompt in all_prompts]
+    interactive_costs = [prompt["cost"] for prompt in interactive]
+    statistics = (
+        (sum(all_costs), sum(interactive_costs)),
+        *(
+            (_percentile(all_costs, quantile), _percentile(interactive_costs, quantile))
+            for quantile in (0.5, 0.9, 0.95, 0.99)
+        ),
+    )
+    return all(
+        _relative_difference(left, right) < INTERACTIVE_STAT_RELATIVE_THRESHOLD
+        for left, right in statistics
+    )
 
 
 def _examples(items: list[dict]) -> ui.Node | None:
@@ -108,6 +136,8 @@ def query(conn, window: Window) -> DistModel:
     costs = [prompt["cost"] for prompt in prompts]
     attributed = sum(costs)
     interactive = [prompt for prompt in prompts if not _automatic(prompt)]
+    omit_interactive = _interactive_is_redundant(prompts, interactive)
+    excluded_interactive = len(prompts) - len(interactive)
     count = len(prompts)
     ranked = sorted(prompts, key=lambda prompt: (-prompt["cost"], prompt["prompt_id"]))
     top_count = math.ceil(count * 0.1)
@@ -122,7 +152,7 @@ def query(conn, window: Window) -> DistModel:
         if with_peak
         else 0
     )
-    insight_text = (
+    insight_lines = [
         f"≥200k: 件数 {count_share:.1f}% → コスト {cost_share:.1f}%\n"
         f"cost上位10%: req中央値 {_percentile([p['nr'] for p in high], 0.5):.1f}"
         f"（残りは {_percentile([p['nr'] for p in rest], 0.5):.1f}）・観測スパン "
@@ -130,12 +160,16 @@ def query(conn, window: Window) -> DistModel:
         f"コスト分位点 全体 p50 {ui.money(_percentile(costs, 0.5))} / "
         f"p90 {ui.money(_percentile(costs, 0.9))} / "
         f"p95 {ui.money(_percentile(costs, 0.95))} / "
-        f"p99 {ui.money(_percentile(costs, 0.99))}\n"
-        f"全体（対話のみ） p50 {ui.money(_percentile([p['cost'] for p in interactive], 0.5))} / "
-        f"p90 {ui.money(_percentile([p['cost'] for p in interactive], 0.9))} / "
-        f"p95 {ui.money(_percentile([p['cost'] for p in interactive], 0.95))} / "
-        f"p99 {ui.money(_percentile([p['cost'] for p in interactive], 0.99))}"
-    )
+        f"p99 {ui.money(_percentile(costs, 0.99))}"
+    ]
+    if not omit_interactive:
+        insight_lines.append(
+            f"全体（対話のみ） p50 {ui.money(_percentile([p['cost'] for p in interactive], 0.5))} / "
+            f"p90 {ui.money(_percentile([p['cost'] for p in interactive], 0.9))} / "
+            f"p95 {ui.money(_percentile([p['cost'] for p in interactive], 0.95))} / "
+            f"p99 {ui.money(_percentile([p['cost'] for p in interactive], 0.99))}"
+        )
+    insight_text = "\n".join(insight_lines)
 
     by_project: dict[str | None, list[dict]] = defaultdict(list)
     for prompt in prompts:
@@ -145,7 +179,9 @@ def query(conn, window: Window) -> DistModel:
     )
     groups = [(ui.project_name(key), by_project[key], True) for key in ordered[:7]]
     groups.append(("その他", [p for key in ordered[7:] for p in by_project[key]], False))
-    groups.extend((("全体", prompts, False), ("全体（対話のみ）", interactive, False)))
+    groups.append(("全体", prompts, False))
+    if not omit_interactive:
+        groups.append(("全体（対話のみ）", interactive, False))
     maximum = max((sum(prompt["cost"] for prompt in items) for _, items, _ in groups), default=0)
     quantile_max = max(
         (_percentile([prompt["cost"] for prompt in items], 0.95) for _, items, _ in groups),
@@ -189,16 +225,21 @@ def query(conn, window: Window) -> DistModel:
     ]
     maximum = max((sum(prompt["cost"] for prompt in items) for _, items in band_groups), default=0)
     band_rows = []
+    omitted_band_count = 0
+    omitted_band_exclusions = 0
     for name, members in band_groups:
-        choices = [
-            ("", members, with_peak, with_peak),
-            (
+        interactive_members = [p for p in members if not _automatic(p)]
+        choices = [("", members, with_peak, with_peak)]
+        if _interactive_is_redundant(members, interactive_members):
+            omitted_band_count += 1
+            omitted_band_exclusions += len(members) - len(interactive_members)
+        else:
+            choices.append((
                 "（対話のみ）",
-                [p for p in members if not _automatic(p)],
+                interactive_members,
                 [p for p in with_peak if not _automatic(p)],
                 [p for p in with_peak if not _automatic(p)],
-            ),
-        ]
+            ))
         for label, items, population, cost_population in choices:
             models = Counter(peak[p["prompt_id"]][1] for p in items)
             main = " · ".join(f"{key} {value}" for key, value in models.most_common(2)) or "—"
@@ -221,6 +262,11 @@ def query(conn, window: Window) -> DistModel:
             )
     missing = count - len(with_peak)
     million = sum(peak[p["prompt_id"]][0] >= 1000000 for p in with_peak)
+    band_omission_note = (
+        f" · 対話のみは全体と有意差がない帯では省略(除外 {omitted_band_exclusions} prompts)"
+        if omitted_band_count
+        else ""
+    )
     section2 = ui.join(
         ui.heading(2, "ピークコンテキスト帯"),
         ui.table(
@@ -239,7 +285,8 @@ def query(conn, window: Window) -> DistModel:
             band_rows,
         ),
         ui.text_block(
-            f"メインレーンrequestなし {missing} prompts（帯表から除外） · ≥1M {million} prompts",
+            f"メインレーンrequestなし {missing} prompts（帯表から除外） · ≥1M {million} prompts"
+            f"{band_omission_note}",
             cls="dim",
         ),
     )
@@ -308,8 +355,14 @@ def query(conn, window: Window) -> DistModel:
         f"{count:,} prompts · 合計{ui.money(attributed)} · "
         f"帰属カバレッジ {attributed / total * 100 if total else 0:.1f}%{warning}"
     )
+    omitted_note = (
+        f" 対話のみは全体と有意差がないため省略(除外 {excluded_interactive} prompts)。"
+        if omit_interactive
+        else ""
+    )
     footer = ui.text_block(
-        "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として除外。注記は機械生成。",
+        "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として除外。"
+        f"{omitted_note}注記は機械生成。",
         cls="dim",
     )
     body = ui.join(ui.insight(insight_text), section1, section2, section3, footer)

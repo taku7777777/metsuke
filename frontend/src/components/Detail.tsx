@@ -1,8 +1,10 @@
 import type {
+  PromptRequest,
   PromptResponse,
   RequestMeta,
   SessionResponse,
 } from "../types";
+import { useState } from "preact/hooks";
 import { detailQuery } from "../url";
 
 function timestamp(value: number, timezone: string): string {
@@ -84,6 +86,123 @@ function DetailLink({
   );
 }
 
+interface RequestGroup {
+  id: string | null;
+  requests: PromptRequest[];
+  firstTs: number;
+}
+
+function requestGroups(requests: PromptRequest[]): RequestGroup[] {
+  const groups = new Map<string, RequestGroup>();
+  for (const request of requests) {
+    const key = request.agent_id ?? "__main__";
+    const group = groups.get(key);
+    if (group) {
+      group.requests.push(request);
+      group.firstTs = Math.min(group.firstTs, request.ts);
+    } else {
+      groups.set(key, { id: request.agent_id, requests: [request], firstTs: request.ts });
+    }
+  }
+  return [...groups.values()].sort((a, b) => {
+    if (a.id === null) return -1;
+    if (b.id === null) return 1;
+    return a.firstTs - b.firstTs;
+  });
+}
+
+function sumToken(group: RequestGroup, field: keyof PromptRequest): number {
+  return group.requests.reduce((sum, request) => sum + Number(request[field] ?? 0), 0);
+}
+
+function groupMoney(group: RequestGroup): string {
+  const known = group.requests.flatMap((request) =>
+    request.amount.raw === null ? [] : [request.amount.raw],
+  );
+  if (known.length === 0) return "—";
+  return `$${known.reduce((sum, value) => sum + value, 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function RequestBreakdown({ requests, timezone }: { requests: PromptRequest[]; timezone: string }) {
+  const groups = requestGroups(requests);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() =>
+    groups.length === 1 ? { [groups[0]?.id ?? "__main__"]: true } : {},
+  );
+  return (
+    <div class="table-wrap">
+      <table class="rank-table detail-table request-groups">
+        <thead>
+          <tr>
+            <th scope="col">時刻</th>
+            <th scope="col">model</th>
+            <th scope="col">agent</th>
+            <th scope="col" class="num">input</th>
+            <th scope="col" class="num">cache read</th>
+            <th scope="col" class="num">cache作成</th>
+            <th scope="col" class="num">output</th>
+            <th scope="col" class="num">tools</th>
+            <th scope="col" class="num">金額</th>
+            <th scope="col">状態</th>
+          </tr>
+        </thead>
+        {groups.map((group) => {
+          const key = group.id ?? "__main__";
+          const open = Boolean(expanded[key]);
+          const cacheCreation = group.requests.reduce(
+            (sum, request) => sum + (request.cache_w5m_tok ?? 0) + (request.cache_w1h_tok ?? 0),
+            0,
+          );
+          return (
+            <tbody key={key} class="request-group">
+              <tr class="request-group-head">
+                <th colSpan={10} scope="rowgroup">
+                  <button
+                    type="button"
+                    class="request-group-toggle"
+                    aria-expanded={open}
+                    onClick={() => setExpanded((previous) => ({ ...previous, [key]: !open }))}
+                  >
+                    <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                    <strong>{group.id === null ? "main" : group.id.slice(0, 8)}</strong>
+                    <span>{group.requests.length.toLocaleString()} requests</span>
+                    <span>{groupMoney(group)}</span>
+                    <span>
+                      input {sumToken(group, "input_tok").toLocaleString()} · cache read{" "}
+                      {sumToken(group, "cache_read_tok").toLocaleString()} · cache作成{" "}
+                      {cacheCreation.toLocaleString()} · output {sumToken(group, "output_tok").toLocaleString()}
+                    </span>
+                  </button>
+                </th>
+              </tr>
+              {open
+                ? group.requests.map((item) => (
+                    <tr key={item.request_id}>
+                      <td>{timestamp(item.ts, timezone)}</td>
+                      <td>{item.model ?? "?"}</td>
+                      <td>{item.agent_id ?? "—"}</td>
+                      <td class="num">{(item.input_tok ?? 0).toLocaleString()}</td>
+                      <td class="num">{(item.cache_read_tok ?? 0).toLocaleString()}</td>
+                      <td class="num">
+                        {((item.cache_w5m_tok ?? 0) + (item.cache_w1h_tok ?? 0)).toLocaleString()}
+                      </td>
+                      <td class="num">{(item.output_tok ?? 0).toLocaleString()}</td>
+                      <td class="num">{item.tool_count.toLocaleString()}</td>
+                      <td class="num">{item.amount.display}</td>
+                      <td>{item.interrupted ? "中断" : ""}</td>
+                    </tr>
+                  ))
+                : null}
+            </tbody>
+          );
+        })}
+      </table>
+    </div>
+  );
+}
+
 export function PromptDetail({
   data,
   onNavigate,
@@ -135,42 +254,7 @@ export function PromptDetail({
       </section>
       <section class="detail-card">
         <h2>request内訳</h2>
-        <div class="table-wrap">
-          <table class="rank-table detail-table">
-            <thead>
-              <tr>
-                <th scope="col">時刻</th>
-                <th scope="col">model</th>
-                <th scope="col">agent</th>
-                <th scope="col" class="num">input</th>
-                <th scope="col" class="num">cache read</th>
-                <th scope="col" class="num">cache作成</th>
-                <th scope="col" class="num">output</th>
-                <th scope="col" class="num">tools</th>
-                <th scope="col" class="num">金額</th>
-                <th scope="col">状態</th>
-              </tr>
-            </thead>
-            <tbody>
-              {model.requests.map((item) => (
-                <tr key={item.request_id}>
-                  <td>{timestamp(item.ts, model.timezone)}</td>
-                  <td>{item.model ?? "?"}</td>
-                  <td>{item.agent_id ?? "—"}</td>
-                  <td class="num">{(item.input_tok ?? 0).toLocaleString()}</td>
-                  <td class="num">{(item.cache_read_tok ?? 0).toLocaleString()}</td>
-                  <td class="num">
-                    {((item.cache_w5m_tok ?? 0) + (item.cache_w1h_tok ?? 0)).toLocaleString()}
-                  </td>
-                  <td class="num">{(item.output_tok ?? 0).toLocaleString()}</td>
-                  <td class="num">{item.tool_count.toLocaleString()}</td>
-                  <td class="num">{item.amount.display}</td>
-                  <td>{item.interrupted ? "中断" : ""}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <RequestBreakdown requests={model.requests} timezone={model.timezone} />
       </section>
     </article>
   );

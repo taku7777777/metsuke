@@ -31,6 +31,10 @@ function mount(payload) {
   const url = "http://localhost/v2/dashboard?" + payload.request.canonical_query;
   const dom = new JSDOM(SHELL, { url, runScripts: "outside-only", pretendToBeVisual: true });
   const calls = [];
+  const copied = [];
+  Object.defineProperty(dom.window.navigator, "clipboard", {
+    value: { writeText: (value) => { copied.push(value); return Promise.resolve(); } },
+  });
   dom.window.fetch = (input) => {
     calls.push(String(input));
     return Promise.resolve({
@@ -40,7 +44,7 @@ function mount(payload) {
     });
   };
   dom.window.eval(BUNDLE);
-  return { dom, app: dom.window.document.getElementById("app"), calls };
+  return { dom, app: dom.window.document.getElementById("app"), calls, copied };
 }
 
 async function settle(check, tries = 160) {
@@ -62,7 +66,7 @@ function assertCspSafe(app) {
 
 test("period: renders 3 axis tabs with tables and switches panels client-side", async () => {
   const fixture = load("fixture-period");
-  const { app, calls } = mount(fixture);
+  const { app, calls, copied } = mount(fixture);
 
   const tables = () => app.querySelectorAll("table.node-table");
   const ok = await settle(() => tables().length === 3);
@@ -121,6 +125,14 @@ test("period: renders 3 axis tabs with tables and switches panels client-side", 
   assert.ok(app.querySelector("svg.dot circle[fill]"), "no category dot with SVG fill=");
   assert.ok(app.querySelector(".clip-text[title]"), "no clip cell carrying full text in title=");
 
+  const copyButton = app.querySelector("button.copy-command");
+  assert.ok(copyButton, "command column did not collapse to a copy button");
+  assert.ok(copyButton.title.startsWith("metsuke "), "full command is absent from title");
+  copyButton.click();
+  const copiedOk = await settle(() => copied.length === 1 && copyButton.textContent === "✓");
+  assert.ok(copiedOk, "command copy did not write the full value or show feedback");
+  assert.equal(copied[0], copyButton.title);
+
   assertCspSafe(app);
 });
 
@@ -144,6 +156,16 @@ test("dist: renders the insight panel and the quantile/band/profile tables", asy
   }
   // The section headings (コスト分位点 × プロジェクト etc.) reached the DOM.
   assert.ok(app.querySelectorAll("h3.node-heading").length >= 3, "missing dist section headings");
+
+  const bandLabels = Array.from(tables()[1].querySelectorAll("tbody tr td:first-child"), (cell) =>
+    cell.textContent.trim(),
+  );
+  assert.ok(bandLabels.includes("≥500k"), "raw band row is missing");
+  assert.ok(
+    !bandLabels.includes("≥500k（対話のみ）"),
+    "identical raw band survived because derived shares differ",
+  );
+  assert.ok((app.textContent ?? "").includes("有意差がない帯では省略"));
 
   assertCspSafe(app);
 });

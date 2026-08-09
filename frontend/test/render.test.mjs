@@ -106,6 +106,20 @@ function detailPayload(kind, baseRequest) {
         dominant: { term: "cache_read", share_pct: 62.4 },
         requests: [
           {
+            request_id: "request-detail-main-00000000001",
+            ts: prompt.ts - 2,
+            model: "claude-sonnet-5",
+            agent_id: null,
+            input_tok: 800,
+            cache_read_tok: 300,
+            cache_w5m_tok: 10,
+            cache_w1h_tok: 5,
+            output_tok: 20,
+            interrupted: false,
+            tool_count: 1,
+            amount: { raw: 0.1, display: "$0.10" },
+          },
+          {
             request_id: "request-detail-00000000000001",
             ts: prompt.ts,
             model: "claude-sonnet-5",
@@ -118,6 +132,20 @@ function detailPayload(kind, baseRequest) {
             interrupted: false,
             tool_count: 2,
             amount: prompt.amount,
+          },
+          {
+            request_id: "request-detail-agent-b-0000001",
+            ts: prompt.ts + 2,
+            model: "claude-haiku-5",
+            agent_id: "agent-b-12345678",
+            input_tok: 400,
+            cache_read_tok: 100,
+            cache_w5m_tok: 0,
+            cache_w1h_tok: 0,
+            output_tok: 12,
+            interrupted: false,
+            tool_count: 0,
+            amount: { raw: 0.02, display: "$0.02" },
           },
         ],
       },
@@ -225,6 +253,27 @@ test("renders the overview fixture into the real DOM", async () => {
   for (const kpi of FIXTURE.model.kpis) {
     assert.ok(text.includes(kpi.display), `missing KPI display ${kpi.display}`);
   }
+  assert.equal(app.querySelector("svg.sparkline"), null, "removed hero sparkline rendered");
+  assert.equal(app.querySelectorAll(".stat .delta").length, 0, "count KPI deltas rendered");
+  assert.equal(FIXTURE.model.top_prompts.length, 5, "fixture does not exercise top-5 focus");
+  assert.ok(FIXTURE.model.top_prompt_count > 5, "fixture does not truncate prompt rankings");
+  assert.ok(FIXTURE.model.top_session_count > 5, "fixture does not truncate session rankings");
+  const rankingSections = app.querySelectorAll(".outlier-grid > section");
+  for (const [section, rows, total] of [
+    [rankingSections[0], FIXTURE.model.top_prompts, FIXTURE.model.prompt_total_amount.raw],
+    [rankingSections[1], FIXTURE.model.top_sessions, FIXTURE.model.session_total_amount.raw],
+  ]) {
+    let running = 0;
+    const cumulative = section.querySelectorAll("tbody td.cumulative");
+    assert.equal(cumulative.length, 5);
+    rows.forEach((row, index) => {
+      running += row.amount.raw ?? 0;
+      assert.equal(cumulative[index].textContent, `${Math.round((running / total) * 100)}%`);
+    });
+    assert.notEqual(cumulative[4].textContent, "100%", "top-5 subtotal became the denominator");
+  }
+  assert.ok(text.includes(`全 ${FIXTURE.model.top_prompt_count} 件を期間ビューで見る`));
+  assert.equal(app.querySelectorAll(".next-check-list a").length, FIXTURE.model.next_checks.length);
   assert.ok(text.includes("仮定単価（codex-auto-review）由来"));
   assert.ok(text.includes("最安の公開単価を当てた下限値"));
 
@@ -297,6 +346,19 @@ test("prompt/session details render from v2 APIs under strict CSP", async () => 
   assert.equal(app.querySelectorAll(".view-tabs .viewtab").length, 5, "detail became a sixth tab");
   assert.equal(app.querySelectorAll(".viewtab-on").length, 0, "detail selected a comparison tab");
   assert.ok(app.querySelector('form[action="/trace-jobs"] input[name="csrf_token"]'));
+  const groupHeads = app.querySelectorAll(".request-group-head");
+  assert.equal(groupHeads.length, 3, "request rows were not grouped by lane");
+  assert.ok(groupHeads[0].textContent.includes("main"), "main lane is not first");
+  assert.equal(
+    app.querySelectorAll(".request-group > tr:not(.request-group-head)").length,
+    0,
+    "multi-group request detail did not start collapsed",
+  );
+  groupHeads[0].querySelector("button").click();
+  const expanded = await settle(
+    () => app.querySelectorAll(".request-group > tr:not(.request-group-head)").length === 1,
+  );
+  assert.ok(expanded, "main request group did not expand");
   assertCspSafe(app);
 
   const sessionLink = app.querySelector('a[href^="?view=session&"]');
@@ -348,8 +410,13 @@ test("gate is not vacuous: an empty payload does not render charts or legends", 
       cost_parts: [],
       provider_costs: [],
       top_prompts: [],
+      top_prompt_count: 0,
+      prompt_total_amount: { raw: 0, display: "$0.00" },
       top_sessions: [],
+      top_session_count: 0,
+      session_total_amount: { raw: 0, display: "$0.00" },
       cache_rebuilds: [],
+      next_checks: [],
       unknown_cost_request_count: 0,
       assumed_price_cost: { raw: 0, display: "$0.00" },
       assumed_price_models: [],

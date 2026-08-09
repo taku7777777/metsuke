@@ -34,52 +34,57 @@
     "kpis": [
       {
         "name": "API換算コスト",
-        "value": 3.6228432,
-        "display": "$3.62",
+        "value": 3.8405177,
+        "display": "$3.84",
+        "subdisplay": null,
         "comparison": {
-          "current": 3.6228432,
+          "current": 3.8405177,
           "previous": 0.345954,
-          "percent_change": 947.2037322881079,
-          "display": "+947.2%"
+          "percent_change": 1010.1238025864711,
+          "display": "+1010.1%"
         }
       },
       {
         "name": "コスト発生prompt",
-        "value": 6,
-        "display": "6",
+        "value": 8,
+        "display": "8",
+        "subdisplay": null,
         "comparison": {
-          "current": 6,
+          "current": 8,
           "previous": 2,
-          "percent_change": 200.0,
-          "display": "+200.0%"
+          "percent_change": 300.0,
+          "display": "+300.0%"
         }
       },
       {
         "name": "request",
+        "value": 8,
+        "display": "8",
+        "subdisplay": null,
+        "comparison": {
+          "current": 8,
+          "previous": 2,
+          "percent_change": 300.0,
+          "display": "+300.0%"
+        }
+      },
+      {
+        "name": "session",
         "value": 6,
         "display": "6",
+        "subdisplay": null,
         "comparison": {
           "current": 6,
           "previous": 2,
           "percent_change": 200.0,
           "display": "+200.0%"
-        }
-      },
-      {
-        "name": "session",
-        "value": 4,
-        "display": "4",
-        "comparison": {
-          "current": 4,
-          "previous": 2,
-          "percent_change": 100.0,
-          "display": "+100.0%"
         }
       },
       {
         "name": "project",
         "value": 2,
         "display": "2",
+        "subdisplay": null,
         "comparison": {
           "current": 2,
           "previous": 2,
@@ -284,24 +289,24 @@
       {
         "day": "2026-07-14",
         "amount": {
-          "raw": 0.0161532,
-          "display": "$0.02"
+          "raw": 0.051153199999999996,
+          "display": "$0.05"
         },
         "selected": true
       },
       {
         "day": "2026-07-15",
         "amount": {
-          "raw": 0.0,
-          "display": "$0.00"
+          "raw": 0.091581,
+          "display": "$0.09"
         },
         "selected": true
       },
       {
         "day": "2026-07-16",
         "amount": {
-          "raw": 0.0,
-          "display": "$0.00"
+          "raw": 0.0910935,
+          "display": "$0.09"
         },
         "selected": true
       },
@@ -342,35 +347,35 @@
       {
         "name": "input",
         "amount": {
-          "raw": 3.285,
-          "display": "$3.29"
+          "raw": 3.5,
+          "display": "$3.50"
         }
       },
       {
         "name": "output",
         "amount": {
-          "raw": 0.057300000000000004,
+          "raw": 0.05835,
           "display": "$0.06"
         }
       },
       {
         "name": "cache_read",
         "amount": {
-          "raw": 0.2678,
+          "raw": 0.2693,
           "display": "$0.27"
         }
       },
       {
         "name": "cache_w5m",
         "amount": {
-          "raw": 0.01205,
+          "raw": 0.0121625,
           "display": "$0.01"
         }
       },
       {
         "name": "cache_w1h",
         "amount": {
-          "raw": 0.0006932,
+          "raw": 0.0007052,
           "display": "$0.00"
         }
       },
@@ -386,15 +391,15 @@
       {
         "name": "anthropic",
         "amount": {
-          "raw": 3.60669,
-          "display": "$3.61"
+          "raw": 3.7893645,
+          "display": "$3.79"
         }
       },
       {
         "name": "openai",
         "amount": {
-          "raw": 0.0161532,
-          "display": "$0.02"
+          "raw": 0.051153199999999996,
+          "display": "$0.05"
         }
       }
     ],
@@ -410,7 +415,8 @@
         "amount": {
           "raw": 1.39224,
           "display": "$1.39"
-        }
+        },
+        "dominant_term": "input"
       },
       {
         "prompt_id": "prm-beta-00000000000000000b1",
@@ -423,7 +429,8 @@
         "amount": {
           "raw": 0.82218,
           "display": "$0.82"
-        }
+        },
+        "dominant_term": "input"
       },
       {
         "prompt_id": "prm-alpha-0000000000000000a3",
@@ -436,7 +443,8 @@
         "amount": {
           "raw": 0.597495,
           "display": "$0.60"
-        }
+        },
+        "dominant_term": "input"
       },
       {
         "prompt_id": "prm-gamma-00000000000000000c1",
@@ -449,7 +457,8 @@
         "amount": {
           "raw": 0.45609,
           "display": "$0.46"
-        }
+        },
+        "dominant_term": "input"
       },
       {
         "prompt_id": "prm-alpha-0000000000000000a2",
@@ -462,22 +471,15 @@
         "amount": {
           "raw": 0.338685,
           "display": "$0.34"
-        }
-      },
-      {
-        "prompt_id": "prm-delta-00000000000000000d1",
-        "session_id": "sess-delta-000000000000000d1",
-        "project": "metsuke",
-        "ts": 1784030400.0,
-        "text": "型エラーの修正",
-        "request_count": 1,
-        "context_peak": 115208,
-        "amount": {
-          "raw": 0.0161532,
-          "display": "$0.02"
-        }
+        },
+        "dominant_term": "input"
       }
     ],
+    "top_prompt_count": 8,
+    "prompt_total_amount": {
+      "raw": 3.8405177,
+      "display": "$3.84"
+    },
     "top_sessions": [
       {
         "session_id": "sess-alpha-000000000000000001",
@@ -489,6 +491,10 @@
         "amount": {
           "raw": 2.32842,
           "display": "$2.33"
+        },
+        "cache_rebuild_amount": {
+          "raw": 0.00792,
+          "display": "$0.01"
         }
       },
       {
@@ -501,6 +507,10 @@
         "amount": {
           "raw": 0.82218,
           "display": "$0.82"
+        },
+        "cache_rebuild_amount": {
+          "raw": 0.00318,
+          "display": "$0.00"
         }
       },
       {
@@ -513,21 +523,50 @@
         "amount": {
           "raw": 0.45609,
           "display": "$0.46"
+        },
+        "cache_rebuild_amount": {
+          "raw": 0.00159,
+          "display": "$0.00"
         }
       },
       {
-        "session_id": "sess-delta-000000000000000d1",
+        "session_id": "sess-epsilon-0000000000000e1",
         "project": "metsuke",
-        "first_ts": 1784030400.0,
-        "last_ts": 1784030400.0,
+        "first_ts": 1784116800.0,
+        "last_ts": 1784116800.0,
         "request_count": 1,
         "prompt_count": 1,
         "amount": {
-          "raw": 0.0161532,
-          "display": "$0.02"
+          "raw": 0.091581,
+          "display": "$0.09"
+        },
+        "cache_rebuild_amount": {
+          "raw": 8.1e-05,
+          "display": "$0.00"
+        }
+      },
+      {
+        "session_id": "sess-zeta-0000000000000000f1",
+        "project": "atlas-api",
+        "first_ts": 1784203200.0,
+        "last_ts": 1784203200.0,
+        "request_count": 1,
+        "prompt_count": 1,
+        "amount": {
+          "raw": 0.0910935,
+          "display": "$0.09"
+        },
+        "cache_rebuild_amount": {
+          "raw": 4.35e-05,
+          "display": "$0.00"
         }
       }
     ],
+    "top_session_count": 6,
+    "session_total_amount": {
+      "raw": 3.8405177,
+      "display": "$3.84"
+    },
     "cache_rebuilds": [
       {
         "cause": "ttl_expiry",
@@ -538,10 +577,42 @@
         }
       }
     ],
+    "next_checks": [
+      {
+        "kind": "prompt",
+        "target_id": "prm-alpha-0000000000000000a1",
+        "amount": {
+          "raw": 1.39224,
+          "display": "$1.39"
+        },
+        "label": "最大コストprompt",
+        "note": "支配費目 input"
+      },
+      {
+        "kind": "session",
+        "target_id": "sess-alpha-000000000000000001",
+        "amount": {
+          "raw": 2.32842,
+          "display": "$2.33"
+        },
+        "label": "最大コストsession",
+        "note": "期間内で最大コスト"
+      },
+      {
+        "kind": "session",
+        "target_id": "sess-alpha-000000000000000001",
+        "amount": {
+          "raw": 0.00792,
+          "display": "$0.01"
+        },
+        "label": "cache再作成の最大事例",
+        "note": "session内のcache作成費が最大"
+      }
+    ],
     "unknown_cost_request_count": 0,
     "assumed_price_cost": {
-      "raw": 0.0161532,
-      "display": "$0.02"
+      "raw": 0.051153199999999996,
+      "display": "$0.05"
     },
     "assumed_price_models": [
       "codex-auto-review"

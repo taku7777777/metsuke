@@ -41,15 +41,14 @@ function MagBar({ value, maximum }: { value: number | null; maximum: number }) {
   );
 }
 
-function augment<T>(rows: T[], cost: (row: T) => number): Array<Ranked<T>> {
-  const listed = rows.reduce((sum, row) => sum + cost(row), 0);
+function augment<T>(rows: T[], cost: (row: T) => number, total: number): Array<Ranked<T>> {
   let running = 0;
   return rows.map((row, index) => {
     running += cost(row);
     return {
       row,
       rank: index + 1,
-      cumulative: listed > 0 ? (running / listed) * 100 : 0,
+      cumulative: total > 0 ? (running / total) * 100 : 0,
     };
   });
 }
@@ -59,12 +58,14 @@ function SortTable<T>({
   columns,
   rows,
   cost,
+  total,
   empty,
 }: {
   caption: string;
   columns: Array<Column<T>>;
   rows: T[];
   cost: (row: T) => number;
+  total: number;
   empty: string;
 }) {
   const initial = columns.findIndex((c) => c.sortable && c.defaultDir);
@@ -73,7 +74,7 @@ function SortTable<T>({
     dir: initial < 0 ? "desc" : columns[initial]!.defaultDir!,
   });
 
-  const ranked = augment(rows, cost);
+  const ranked = augment(rows, cost, total);
   const active = sort.index >= 0 ? columns[sort.index] : undefined;
   if (active && active.sortKey) {
     const key = active.sortKey;
@@ -168,16 +169,18 @@ function SortTable<T>({
 
 export function PromptsTable({
   rows,
+  total,
   request,
   onNavigate,
 }: {
   rows: RankedPrompt[];
+  total: number;
   request: RequestMeta;
   onNavigate: (query: string) => void;
 }) {
   const maximum = rows.reduce((m, r) => Math.max(m, r.amount.raw ?? 0), 0);
   const cost = (r: RankedPrompt): number => r.amount.raw ?? 0;
-  const cumulativeOf = new Map(augment(rows, cost).map((x) => [x.row, x.cumulative]));
+  const cumulativeOf = new Map(augment(rows, cost, total).map((x) => [x.row, x.cumulative]));
   const columns: Array<Column<RankedPrompt>> = [
     {
       label: "コスト",
@@ -194,7 +197,7 @@ export function PromptsTable({
     },
     {
       label: "累積",
-      cls: "num",
+      cls: "num cumulative",
       sortable: false,
       render: (r) => `${Math.round(cumulativeOf.get(r) ?? 0)}%`,
     },
@@ -242,6 +245,7 @@ export function PromptsTable({
       columns={columns}
       rows={rows}
       cost={cost}
+      total={total}
       empty="この期間に該当するpromptはありません。"
     />
   );
@@ -249,16 +253,18 @@ export function PromptsTable({
 
 export function SessionsTable({
   rows,
+  total,
   request,
   onNavigate,
 }: {
   rows: RankedSession[];
+  total: number;
   request: RequestMeta;
   onNavigate: (query: string) => void;
 }) {
   const maximum = rows.reduce((m, r) => Math.max(m, r.amount.raw ?? 0), 0);
   const cost = (r: RankedSession): number => r.amount.raw ?? 0;
-  const cumulativeOf = new Map(augment(rows, cost).map((x) => [x.row, x.cumulative]));
+  const cumulativeOf = new Map(augment(rows, cost, total).map((x) => [x.row, x.cumulative]));
   const columns: Array<Column<RankedSession>> = [
     {
       label: "コスト",
@@ -275,7 +281,7 @@ export function SessionsTable({
     },
     {
       label: "累積",
-      cls: "num",
+      cls: "num cumulative",
       sortable: false,
       render: (r) => `${Math.round(cumulativeOf.get(r) ?? 0)}%`,
     },
@@ -329,6 +335,7 @@ export function SessionsTable({
       columns={columns}
       rows={rows}
       cost={cost}
+      total={total}
       empty="この期間に該当するsessionはありません。"
     />
   );

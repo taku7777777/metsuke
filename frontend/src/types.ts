@@ -19,6 +19,7 @@ export interface Kpi {
   name: string;
   value: number;
   display: string;
+  subdisplay: string | null;
   comparison: Comparison;
 }
 
@@ -42,6 +43,7 @@ export interface RankedPrompt {
   request_count: number;
   context_peak: number;
   amount: Money;
+  dominant_term: string;
 }
 
 export interface RankedSession {
@@ -52,12 +54,21 @@ export interface RankedSession {
   request_count: number;
   prompt_count: number;
   amount: Money;
+  cache_rebuild_amount: Money;
 }
 
 export interface CacheRebuild {
   cause: string;
   request_count: number;
   amount: Money;
+}
+
+export interface NextCheck {
+  kind: "prompt" | "session";
+  target_id: string;
+  amount: Money;
+  label: string;
+  note: string;
 }
 
 export interface WindowModel {
@@ -77,8 +88,13 @@ export interface OverviewModel {
   cost_parts: CostPart[];
   provider_costs: CostPart[];
   top_prompts: RankedPrompt[];
+  top_prompt_count: number;
+  prompt_total_amount: Money;
   top_sessions: RankedSession[];
+  top_session_count: number;
+  session_total_amount: Money;
   cache_rebuilds: CacheRebuild[];
+  next_checks: NextCheck[];
   unknown_cost_request_count: number;
   assumed_price_cost: Money;
   assumed_price_models: string[];

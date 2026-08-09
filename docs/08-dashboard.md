@@ -70,6 +70,14 @@ preset選択後に日付を手動変更した場合は`カスタム`と表示す
 
 予算は設定が有効な場合だけ補助KPIとして表示し、画面の主目的にはしない。
 前期比較は選択期間の直前にある同じ日数の期間を使い、前期0の場合は割合を捏造せず`比較不能`とする。
+
+> 2026-08-09 実装調整（work/2026-08-09-dashboard-display-review 由来）: KPIの前期比表示は
+> コストのみとし、件数KPI（prompt/request/session/project）は素の数値だけを出す。
+> TTL不明トークンがある場合の見出しは「TTL既知分」ではなく**真の下限（既知分＋不明分を
+> 5m単価で見た値）＋`+`**とし、上限とTTL既知分は小さな副記に置く（過小な錨付けの防止）。
+> 高額prompt/sessionは**top5＋総件数＋期間ビュー導線**に絞る（全件は期間タブの仕事）。
+> 累積列の分母は切り詰め前の期間総額に固定する。ヒーローのスパークラインは日次コスト
+> チャートと重複するため廃止。仮定単価バナーは表示額$0.01未満では出さない。
 prompt数は`v_request_cost`に現れるnon-synthetic requestのdistinct `prompt_id`であり、
 requestなしの制御/UI promptを含む`prompt`表の行数ではない。
 
@@ -190,6 +198,10 @@ Page {
 ```
 
 - SQL境界は既存どおり`start 00:00:00 <= localtime(ts) < end+1day 00:00:00`。
+- **projectはprovider間で正準化した値で解釈する**（2026-08-09）: Claude Codeのパススラッグ S と
+  Codexのbasename B が「S が `-B` で終わり、相互に一意」の非曖昧ペアである場合に B を S へ束ねる。
+  集計・COUNT DISTINCT・projectフィルタのすべてが正準値で動き、CLI/静的HTMLも同じviewmodelを
+  通るため§6.2の同一性を保つ。曖昧な一致（候補が複数）は束ねない。
 - timezoneは端末のローカルtimezoneとし、画面へ明示する。
 - 端末のtimezoneを変更すると、同じ`from/to`でも日境界が変わり得る。単一端末向けの既知制約として
   受け入れ、応答と画面に評価時timezoneを含める。

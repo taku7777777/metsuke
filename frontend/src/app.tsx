@@ -14,7 +14,7 @@ import type {
   ViewResponse,
 } from "./types";
 import { ApiError, fetchDetail, fetchOverview, fetchView } from "./api";
-import { currentSearch, dayQuery, routeFromSearch, viewQuery } from "./url";
+import { currentSearch, dayQuery, detailQuery, routeFromSearch, viewQuery } from "./url";
 import { staleAge } from "./format";
 import { Rail, type ThemeChoice } from "./components/Rail";
 import { ViewTabs } from "./components/ViewTabs";
@@ -269,7 +269,7 @@ function Cockpit({
         </div>
       ) : null}
 
-      <Hero kpis={model.kpis} daily={model.daily_costs} />
+      <Hero kpis={model.kpis} />
 
       <section class="panel panel-wide panel-daily">
         <div class="panel-head">
@@ -300,13 +300,34 @@ function Cockpit({
           <div class="panel-head">
             <h2 class="panel-title">高額prompt</h2>
           </div>
-          <PromptsTable rows={model.top_prompts} request={data.request} onNavigate={onNavigate} />
+          <PromptsTable
+            rows={model.top_prompts}
+            total={model.prompt_total_amount.raw ?? 0}
+            request={data.request}
+            onNavigate={onNavigate}
+          />
+          <p class="panel-foot">
+            <a
+              href={`?${viewQuery("period", data.request)}`}
+              onClick={(event) => {
+                event.preventDefault();
+                onNavigate(viewQuery("period", data.request));
+              }}
+            >
+              全 {model.top_prompt_count.toLocaleString()} 件を期間ビューで見る
+            </a>
+          </p>
         </section>
         <section class="panel">
           <div class="panel-head">
             <h2 class="panel-title">高額session</h2>
           </div>
-          <SessionsTable rows={model.top_sessions} request={data.request} onNavigate={onNavigate} />
+          <SessionsTable
+            rows={model.top_sessions}
+            total={model.session_total_amount.raw ?? 0}
+            request={data.request}
+            onNavigate={onNavigate}
+          />
         </section>
       </div>
 
@@ -341,6 +362,33 @@ function Cockpit({
               </tbody>
             </table>
           </div>
+        </section>
+      ) : null}
+
+      {model.next_checks.length > 0 ? (
+        <section class="panel panel-wide next-checks">
+          <div class="panel-head">
+            <h2 class="panel-title">次の確認</h2>
+          </div>
+          <ul class="next-check-list">
+            {model.next_checks.map((item, index) => {
+              const query = detailQuery(item.kind, item.target_id, data.request);
+              return (
+                <li key={`${item.kind}-${item.target_id}-${index}`}>
+                  <a
+                    href={`?${query}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onNavigate(query);
+                    }}
+                  >
+                    {item.label}
+                  </a>
+                  <span class="next-check-note">{item.amount.display} · {item.note}</span>
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ) : null}
     </>

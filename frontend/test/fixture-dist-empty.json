@@ -31,7 +31,7 @@
         {
           "kind": "insight",
           "args": [
-            "≥200k: 件数 0.0% → コスト 0.0%\ncost上位10%: req中央値 0.0（残りは 0.0）・観測スパン 0.0分\nコスト分位点 全体 p50 $0.00 / p90 $0.00 / p95 $0.00 / p99 $0.00\n全体（対話のみ） p50 $0.00 / p90 $0.00 / p95 $0.00 / p99 $0.00"
+            "≥200k: 件数 0.0% → コスト 0.0%\ncost上位10%: req中央値 0.0（残りは 0.0）・観測スパン 0.0分\nコスト分位点 全体 p50 $0.00 / p90 $0.00 / p95 $0.00 / p99 $0.00"
           ],
           "kwargs": {}
         },
@@ -175,89 +175,6 @@
                     "cells": [
                       {
                         "text": "全体",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      }
-                    ],
-                    "highlight": false
-                  },
-                  {
-                    "cells": [
-                      {
-                        "text": "全体（対話のみ）",
                         "cls": "left",
                         "sort": null,
                         "title": null,
@@ -513,205 +430,7 @@
                   {
                     "cells": [
                       {
-                        "text": "<200k（対話のみ）",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0",
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      }
-                    ],
-                    "highlight": false
-                  },
-                  {
-                    "cells": [
-                      {
                         "text": "≥200k–<500k",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0",
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      }
-                    ],
-                    "highlight": false
-                  },
-                  {
-                    "cells": [
-                      {
-                        "text": "≥200k–<500k（対話のみ）",
                         "cls": "left",
                         "sort": null,
                         "title": null,
@@ -905,105 +624,6 @@
                       }
                     ],
                     "highlight": false
-                  },
-                  {
-                    "cells": [
-                      {
-                        "text": "≥500k（対話のみ）",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0",
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "0.0%",
-                        "cls": "",
-                        "sort": 0,
-                        "title": null,
-                        "bar": 0,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": {
-                          "raw": 0,
-                          "display": "$0.00"
-                        },
-                        "cls": "",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      },
-                      {
-                        "text": "—",
-                        "cls": "left",
-                        "sort": null,
-                        "title": null,
-                        "bar": null,
-                        "content": null,
-                        "clip": "",
-                        "dot": null,
-                        "warn": false
-                      }
-                    ],
-                    "highlight": false
                   }
                 ]
               ],
@@ -1014,7 +634,7 @@
             {
               "kind": "text_block",
               "args": [
-                "メインレーンrequestなし 0 prompts（帯表から除外） · ≥1M 0 prompts"
+                "メインレーンrequestなし 0 prompts（帯表から除外） · ≥1M 0 prompts · 対話のみは全体と有意差がない帯では省略(除外 0 prompts)"
               ],
               "kwargs": {
                 "cls": "dim"
@@ -1388,7 +1008,7 @@
         {
           "kind": "text_block",
           "args": [
-            "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として除外。注記は機械生成。"
+            "対話のみ判別は暫定: projectに sandbox-experiments を含む、または -private-tmp- で始まるものを自動実行として除外。 対話のみは全体と有意差がないため省略(除外 0 prompts)。注記は機械生成。"
           ],
           "kwargs": {
             "cls": "dim"

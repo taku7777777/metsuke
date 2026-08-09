@@ -44,14 +44,12 @@ function OverviewSkeleton() {
             <span class="skel skel-value" />
             <Line />
           </div>
-          <div class="hero-spark skel skel-spark" />
         </div>
         <ul class="stat-strip">
           {Array.from({ length: 4 }, (_, index) => (
             <li class="stat" key={index}>
               <Line />
               <span class="skel skel-stat-value" />
-              <Line />
             </li>
           ))}
         </ul>

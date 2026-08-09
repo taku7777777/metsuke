@@ -48,6 +48,43 @@ function cellText(text: string | Money): string {
   return isMoney(text) ? text.display : (text ?? "");
 }
 
+function nodeText(node: SNode | null): string {
+  if (!node) return "";
+  if (node.kind === "code" || node.kind === "plain" || node.kind === "clip") {
+    return String(node.args[0] ?? "");
+  }
+  if (node.kind === "code_lines") {
+    return ((node.args[0] as string[]) ?? []).join("\n");
+  }
+  return "";
+}
+
+function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      class="copy-command"
+      title={command}
+      aria-label="commandをコピー"
+      onClick={copy}
+    >
+      {copied ? "✓" : "📋"}
+    </button>
+  );
+}
+
 /** Numeric when both sides parse as finite numbers; otherwise a Japanese-collated compare. */
 function compareSort(a: string, b: string): number {
   const na = Number(a);
@@ -82,8 +119,11 @@ function CellDot({ color, title }: { color: string; title: string | null }) {
   );
 }
 
-function CellBody({ cell }: { cell: SCell }) {
+function CellBody({ cell, command = false }: { cell: SCell; command?: boolean }) {
   const text = cellText(cell.text);
+  if (command) {
+    return <CopyCommand command={text || nodeText(cell.content)} />;
+  }
   const warnCls = cell.warn ? "cell-warn" : "";
   const pieces: ComponentChildren[] = [];
   if (cell.bar != null) {
@@ -134,6 +174,7 @@ function NodeTable({ columns, rows, foot }: { columns: SColumn[]; rows: SRow[]; 
           return sort.dir === "desc" ? -cmp : cmp;
         })
       : rows;
+  const commandColumns = columns.map((column) => column.label.trim().toLowerCase() === "command");
 
   function toggle(index: number): void {
     setSort((prev) =>
@@ -194,7 +235,7 @@ function NodeTable({ columns, rows, foot }: { columns: SColumn[]; rows: SRow[]; 
                   class={cell.cls || undefined}
                   data-sort={cell.sort == null ? undefined : String(cell.sort)}
                 >
-                  <CellBody cell={cell} />
+                  <CellBody cell={cell} command={commandColumns[ci]} />
                 </td>
               ))}
             </tr>
@@ -205,7 +246,7 @@ function NodeTable({ columns, rows, foot }: { columns: SColumn[]; rows: SRow[]; 
             <tr>
               {foot.map((cell, ci) => (
                 <td key={ci} class={cell.cls || undefined}>
-                  <CellBody cell={cell} />
+                  <CellBody cell={cell} command={commandColumns[ci]} />
                 </td>
               ))}
             </tr>
