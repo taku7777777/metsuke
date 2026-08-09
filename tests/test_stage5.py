@@ -125,7 +125,10 @@ def test_provider_freshness_catches_stale_codex_behind_fresh_claude(
 
     assert rows["ledger_freshness"]["status"] == "ok"
     assert rows["ledger_freshness_anthropic"]["status"] == "ok"
-    assert rows["ledger_freshness_openai"]["status"] == "fail"
+    assert rows["ledger_freshness_openai"]["status"] == "ok"
+    assert "does not distinguish idle usage" in rows["ledger_freshness_openai"][
+        "detail"
+    ]
     conn.close()
 
 

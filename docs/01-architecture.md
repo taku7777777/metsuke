@@ -60,7 +60,7 @@
 | 検知対象 | 仕組み |
 |---|---|
 | 取込の停止・空振り | 鮮度 = **最後に正常パースしたイベントの時刻**（プロセス生存ではない）。さらに「hooksは発火しているのに新規requestが0」を独立検知（取込ゼロ検知）。ソース別（local/remote/otel）に鮮度を持つ |
-| provider片系の取込停止 | 全体の`ledger_freshness`に加えてAnthropic/OpenAI別に最新request時刻を監視する。利用実績がないproviderはskipし、片方だけ動いている場合も停止側を検知する |
+| provider片系の取込停止 | provider別の最新request時刻は「利用が空いた」と「取込停止」を壁時計では区別できないため参考値(warn止まり)とする。Codexはhookが無い代わりに、rolloutファイルのmtimeがledger最新openai requestより先行したまま30分を超えたら取込遅延(`codex_ingest_lag`)として検知し、doctorとstate経由でstatuslineの⚠へ出す |
 | パーサの静かな誤読 | ①未知レコード型は quarantine 表に生JSONごと退避し件数監視 ②`version` フィールドの新値初観測でレコード形状アサーション＋通知 ③golden fixture（凍結サンプル＋期待値）による回帰テスト ④**第2推定器**: statusline stdin のクライアント推計コストと自前計算の日次自動突合（意味的パース破壊を検知できる唯一の自動カナリア） |
 | 週次アナリストの欠報 | 月曜朝に reports/ の当週ファイル存在を検査し、無ければ**プッシュ型で通知**（欠報アラート。バッジ点灯のようなプル型にしない） |
 | 単価の陳腐化 | 未知モデルはコストNULL＋statusline赤ドット（暗黙のデフォルト単価で誤魔化さない）。月次請求突合（二段分離: 02参照） |

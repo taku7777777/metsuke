@@ -5,7 +5,7 @@
 | ソース | 検証済みの事実 | 役割 |
 |---|---|---|
 | **トランスクリプト** `~/.claude/projects/<proj>/<sid>.jsonl` | assistantレコードに `requestId`・`message.usage`（4種トークン＋ `cache_creation` の**5m/1h TTL別内訳**＋ `server_tool_use`・`service_tier`・`inference_geo`・`speed`）・`message.model` が存在。`parentUuid` ツリーは複数分岐を持つ。`version`・`gitBranch`・`cwd`・`promptId`・`slug` | **一次ソース** |
-| **Codex rollout** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `session_meta`・`turn_context`・`event_msg`を持ち、`token_count`の累積値と直近API呼出量、model/effort/approval policy、親threadを取得できる。パス由来thread IDを正典としてアーカイブする。Claude Codeの`cleanupPeriodDays`相当の自動削除設定・実装はconfig・バイナリ文字列とも見当たらず、手動の`codex delete`だけが確認できた。導入日の2026-07-16から20日分の日付ディレクトリは欠けなく残るが、長期保持は未確認。上流で削除されてもarchiverの退避分はmetsukeに残る | **Codexの一次ソース** |
+| **Codex rollout** `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` | `session_meta`・`turn_context`・`event_msg`を持ち、`token_count`の累積値と直近API呼出量、model/effort/approval policy、親threadを取得できる。台帳の識別子は`session_meta.payload.id`基準で導出する — fork/resumeの継続ファイルはファイル名uuidが新規でも`payload.id`が元スレッドを指し、**共有プレフィックスの`token_count`を再記録する**(2026-08-09実測)ため、同一request_idへの畳み込みで再記録分の二重計上を防ぐ。パス由来thread IDはアーカイブとファイル状態(`codex_thread_state`)のキーに限る。Claude Codeの`cleanupPeriodDays`相当の自動削除設定・実装はconfig・バイナリ文字列とも見当たらず、手動の`codex delete`だけが確認できた。導入日の2026-07-16から20日分の日付ディレクトリは欠けなく残るが、長期保持は未確認。上流で削除されてもarchiverの退避分はmetsukeに残る | **Codexの一次ソース** |
 | **Codex OTel**（未採用） | 既定は無効で、`[otel] exporter = {otlp-http={endpoint=..., protocol=...}}`で有効化できる。`codex.sse_event`はmodel属性とトークン数を持ち、modelを持たないrolloutの`token_count`で必要な直前`turn_context`からの引き継ぎを省ける。`codex.api_request` / `codex.turn_ttft`はrolloutにないレイテンシを持つ。一方、`user.email` / `user.account_id`も乗るため、取り込むならcollector入口での属性除去が必須 | cache writeの解決にはならないため今回は未採用 |
 | 同 `<sid>/subagents/agent-<17hex>.jsonl` + `agent-*.meta.json` | 全レコード `isSidechain:true`＋`agentId`。meta.json の `toolUseId` が親の Task tool_use ブロック `id` と一致（**個体識別＋親子リンクが確定的**）。親側 user レコードの `toolUseResult` に子の合計 usage | サブエージェント系譜 |
 | 同 tool_use / tool_result | `tool_use.id` ↔ `tool_result.tool_use_id` の一致率100%＋`sourceToolAssistantUUID` で二重リンク | ツール往復の正確な連結 |
@@ -177,6 +177,9 @@ Priority TierはCost APIの対象外で、code_executionとともに現行のtok
   週次レポートでモデル名と仮定由来額を警告するため、価格が埋まっても仮定が確定値に見えることはない。
 - MCP経由Codexは全415 session中266本あるが、Claude Codeのどのpromptが起点かは帰属していない。
   `parent_thread_id` は保存済みなので、将来の再導出で遡って解決できる。
+- 識別子が `codex:<thread>:<累積total_tokens>` のため、forkした枝どうしが偶然同じ累積値を
+  通過するとrequest_idが衝突し片方へ畳み込まれて過小計上になる。共有プレフィックス再記録の
+  二重計上を確実に除く設計と引き換えの限界で、発生は稀とみて許容する。
 
 | ビュー | 定義の要点 |
 |---|---|

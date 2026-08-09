@@ -142,6 +142,26 @@ def build(conn) -> dict:
         reasons.append("ingest_not_recent")
     if sync_error is not None:
         reasons.append("last_sync_failed")
+    if config.codex_enabled():
+        codex_source = config.codex_source_dir()
+        try:
+            rollout_mtime = max(
+                (
+                    candidate.stat().st_mtime
+                    for candidate in codex_source.rglob("rollout-*.jsonl")
+                    if candidate.is_file()
+                ),
+                default=None,
+            )
+        except OSError:
+            rollout_mtime = None
+        if rollout_mtime is not None:
+            codex_request_ts = conn.execute(
+                "SELECT MAX(ts) FROM request WHERE provider='openai'"
+            ).fetchone()[0]
+            ledger_ts = float(codex_request_ts) if codex_request_ts is not None else 0.0
+            if rollout_mtime - ledger_ts > config.CODEX_INGEST_LAG_S:
+                reasons.append("codex_ingest_lag")
     stale = bool(reasons)
 
     last_prompt = None

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import time
@@ -172,6 +173,42 @@ def test_state_detects_each_missing_source_and_persisted_sync_error(tmp_path, mo
     result = state.build(conn)
     assert result["stale"] is True
     assert result["health"]["last_sync_error"]["error"] == "boom"
+    conn.close()
+
+
+def test_state_detects_codex_ingest_lag_only_when_rollout_is_newer(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("METSUKE_HOME", str(tmp_path / "metsuke-home"))
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "1")
+    source = tmp_path / "codex-sessions"
+    source.mkdir()
+    monkeypatch.setenv("METSUKE_CODEX_SOURCE", str(source))
+    rollout = source / "rollout-one.jsonl"
+    rollout.write_text("{}\n")
+    conn = ledger.connect()
+    now = time.time()
+    conn.execute(
+        "INSERT INTO ingest_log VALUES (?,?,?,?,?,?)", (now, 0, 0, 0, 0, 18)
+    )
+    _request(
+        conn,
+        "codex-old",
+        "codex",
+        now - 2000,
+        model="gpt-5.6-sol",
+        provider="openai",
+    )
+    os.utime(rollout, (now, now))
+
+    result = state.build(conn)
+    assert result["stale"] is True
+    assert "codex_ingest_lag" in result["health"]["stale_reasons"]
+
+    os.utime(rollout, (now - 2100, now - 2100))
+    result = state.build(conn)
+    assert result["stale"] is False
+    assert "codex_ingest_lag" not in result["health"]["stale_reasons"]
     conn.close()
 
 

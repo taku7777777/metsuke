@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS codex_thread_state (
     effort TEXT,
     approval_policy TEXT,
     cwd TEXT,
-    prompt_id TEXT
+    prompt_id TEXT,
+    meta_thread_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS meta (

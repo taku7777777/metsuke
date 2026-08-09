@@ -14,6 +14,7 @@ from metsuke import archiver, codex_ingest, ingest, ledger
 FIXTURES = Path(__file__).with_name("fixtures") / "codex"
 MAIN_ID = "11111111-1111-4111-8111-111111111111"
 SUB_ID = "22222222-2222-4222-8222-222222222222"
+FORK_ID = "33333333-3333-4333-8333-333333333333"
 
 
 @pytest.fixture()
@@ -125,9 +126,11 @@ def test_codex_golden_fixture_mapping_and_token_totals(codex_env):
         "approval_policy",
         "cwd",
         "prompt_id",
+        "meta_thread_id",
     ]
     state = conn.execute(
-        "SELECT model,effort,approval_policy,cwd,prompt_id FROM codex_thread_state WHERE thread_id=?",
+        """SELECT model,effort,approval_policy,cwd,prompt_id,meta_thread_id
+           FROM codex_thread_state WHERE thread_id=?""",
         (MAIN_ID,),
     ).fetchone()
     assert tuple(state) == (
@@ -136,6 +139,7 @@ def test_codex_golden_fixture_mapping_and_token_totals(codex_env):
         "on-request",
         "/workspace/example-project",
         f"codex:{MAIN_ID}:2026-08-03T00:00:12Z",
+        MAIN_ID,
     )
 
     patch = conn.execute("SELECT * FROM tool_call WHERE tool_use_id='call-main-1'").fetchone()
@@ -201,6 +205,81 @@ def test_codex_generation_bump_is_idempotent_and_state_crosses_segments(codex_en
     assert archived.generations_bumped == 1
     ingest.run(conn)
     assert _request_rows(conn) == before
+    conn.close()
+
+
+def test_codex_fork_uses_meta_identity_and_deduplicates_shared_prefix(codex_env):
+    main = _rollout_path(codex_env, MAIN_ID)
+    fork = _rollout_path(codex_env, FORK_ID)
+    main.parent.mkdir(parents=True)
+    shutil.copyfile(FIXTURES / "rollout-main.jsonl", main)
+    shutil.copyfile(FIXTURES / "rollout-fork.jsonl", fork)
+
+    archiver.run()
+    conn = ledger.connect()
+    stats = ingest.run(conn)
+
+    assert stats.quarantined == 0
+    request_ids = {
+        row[0]
+        for row in conn.execute(
+            "SELECT request_id FROM request WHERE source='codex' ORDER BY request_id"
+        )
+    }
+    assert request_ids == {
+        f"codex:{MAIN_ID}:110",
+        f"codex:{MAIN_ID}:165",
+        f"codex:{MAIN_ID}:200",
+        f"codex:{MAIN_ID}:210",
+    }
+    assert conn.execute(
+        "SELECT COUNT(*) FROM session WHERE provider='openai'"
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM request WHERE session_id=?", (MAIN_ID,)
+    ).fetchone()[0] == 4
+    fork_state = conn.execute(
+        "SELECT meta_thread_id FROM codex_thread_state WHERE thread_id=?", (FORK_ID,)
+    ).fetchone()
+    assert fork_state[0] == MAIN_ID
+
+    before_requests = _request_rows(conn)
+    before_sessions = [
+        tuple(row) for row in conn.execute("SELECT * FROM session ORDER BY session_id")
+    ]
+    replacement = fork.with_suffix(".replacement")
+    shutil.copyfile(FIXTURES / "rollout-fork.jsonl", replacement)
+    os.replace(replacement, fork)
+    assert archiver.run().generations_bumped == 1
+    ingest.run(conn)
+    assert _request_rows(conn) == before_requests
+    assert [
+        tuple(row) for row in conn.execute("SELECT * FROM session ORDER BY session_id")
+    ] == before_sessions
+    conn.close()
+
+
+def test_codex_meta_identity_crosses_segment_boundary(codex_env):
+    path = _rollout_path(codex_env, FORK_ID)
+    path.parent.mkdir(parents=True)
+    lines = (FIXTURES / "rollout-fork.jsonl").read_text().splitlines(keepends=True)
+    path.write_text(lines[0])
+
+    archiver.run()
+    conn = ledger.connect()
+    ingest.run(conn)
+    with path.open("a") as handle:
+        handle.write("".join(lines[1:4]))
+    archiver.run()
+    stats = ingest.run(conn)
+
+    assert stats.quarantined == 0
+    request = conn.execute("SELECT * FROM request").fetchone()
+    assert request["request_id"] == f"codex:{MAIN_ID}:110"
+    assert request["session_id"] == MAIN_ID
+    assert conn.execute(
+        "SELECT meta_thread_id FROM codex_thread_state WHERE thread_id=?", (FORK_ID,)
+    ).fetchone()[0] == MAIN_ID
     conn.close()
 
 

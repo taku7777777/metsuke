@@ -231,14 +231,19 @@ def _config(items: list[dict]) -> None:
                 "disabled",
                 "METSUKE_CODEX_ENABLED=0",
             )
+            _item(items, "codex_ingest_lag", "skip", "disabled")
             return
         codex_source = config.codex_source_dir()
         if not codex_source.is_dir():
             _item(items, "codex_source", "warn", "missing", str(codex_source))
+            _item(items, "codex_ingest_lag", "skip", "source missing")
             return
-        rollout_count = sum(
-            1 for candidate in codex_source.rglob("rollout-*.jsonl") if candidate.is_file()
-        )
+        rollouts = [
+            candidate
+            for candidate in codex_source.rglob("rollout-*.jsonl")
+            if candidate.is_file()
+        ]
+        rollout_count = len(rollouts)
         _item(
             items,
             "codex_source",
@@ -246,9 +251,36 @@ def _config(items: list[dict]) -> None:
             f"{rollout_count} rollout files",
             str(codex_source),
         )
-    except (OSError, ValueError):
+        if not rollouts:
+            _item(items, "codex_ingest_lag", "ok", "no rollout files")
+        elif not ledger.db_path().exists():
+            _item(items, "codex_ingest_lag", "skip", "ledger missing")
+        else:
+            rollout_mtime = max(candidate.stat().st_mtime for candidate in rollouts)
+            conn = ledger.connect_readonly()
+            try:
+                row = conn.execute(
+                    "SELECT MAX(ts) FROM request WHERE provider='openai'"
+                ).fetchone()
+            finally:
+                conn.close()
+            ledger_ts = row[0]
+            lag = rollout_mtime - (float(ledger_ts) if ledger_ts is not None else 0.0)
+            if lag > config.CODEX_INGEST_LAG_S:
+                value = f"{lag:.0f}s" if ledger_ts is not None else "no openai requests"
+                _item(
+                    items,
+                    "codex_ingest_lag",
+                    "fail",
+                    value,
+                    "latest rollout mtime is not reflected in the ledger",
+                )
+            else:
+                _item(items, "codex_ingest_lag", "ok", f"{max(0.0, lag):.0f}s")
+    except (OSError, ValueError, sqlite3.Error):
         # central_config already reports malformed values; retain a visible Codex item.
         _item(items, "codex_source", "warn", "unable to check")
+        _item(items, "codex_ingest_lag", "skip", "unable to check")
 
 
 def _manifest(items: list[dict]) -> None:

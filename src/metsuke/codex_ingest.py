@@ -65,7 +65,14 @@ def _state(conn, thread_id: str):
 
 
 def _update_state(conn, thread_id: str, **values) -> None:
-    columns = ("model", "effort", "approval_policy", "cwd", "prompt_id")
+    columns = (
+        "model",
+        "effort",
+        "approval_policy",
+        "cwd",
+        "prompt_id",
+        "meta_thread_id",
+    )
     current = _state(conn, thread_id)
     merged = {
         column: (
@@ -77,16 +84,24 @@ def _update_state(conn, thread_id: str, **values) -> None:
     }
     conn.execute(
         """INSERT INTO codex_thread_state
-           (thread_id,model,effort,approval_policy,cwd,prompt_id)
-           VALUES (?,?,?,?,?,?)
+           (thread_id,model,effort,approval_policy,cwd,prompt_id,meta_thread_id)
+           VALUES (?,?,?,?,?,?,?)
            ON CONFLICT(thread_id) DO UPDATE SET
              model=excluded.model,
              effort=excluded.effort,
              approval_policy=excluded.approval_policy,
              cwd=excluded.cwd,
-             prompt_id=excluded.prompt_id""",
+             prompt_id=excluded.prompt_id,
+             meta_thread_id=excluded.meta_thread_id""",
         (thread_id, *(merged[column] for column in columns)),
     )
+
+
+def _meta_thread_id(conn, path_thread_id: str) -> str:
+    state = _state(conn, path_thread_id)
+    if state is not None and state["meta_thread_id"]:
+        return state["meta_thread_id"]
+    return path_thread_id
 
 
 def _source_kind(source) -> str | None:
@@ -117,7 +132,7 @@ def _identity(conn, thread_id: str) -> tuple[str, str | None, str]:
     return session_id, None, session_id
 
 
-def _ingest_session_meta(conn, record: dict) -> None:
+def _ingest_session_meta(conn, record: dict, path_thread_id: str) -> None:
     payload = record.get("payload")
     if not isinstance(payload, dict):
         raise ValueError("Codex session_meta missing payload")
@@ -125,6 +140,9 @@ def _ingest_session_meta(conn, record: dict) -> None:
     session_id = payload.get("session_id")
     if not content_thread_id or not session_id:
         raise ValueError("Codex session_meta missing id or session_id")
+    state = _state(conn, path_thread_id)
+    if state is None or not state["meta_thread_id"]:
+        _update_state(conn, path_thread_id, meta_thread_id=content_thread_id)
     cwd = payload.get("cwd")
     project = Path(cwd).name if isinstance(cwd, str) and cwd else None
     git = payload.get("git") if isinstance(payload.get("git"), dict) else {}
@@ -182,7 +200,8 @@ def _ingest_turn_context(conn, record: dict, thread_id: str, rel: str) -> None:
         approval_policy=payload.get("approval_policy"),
         cwd=payload.get("cwd"),
     )
-    session_id, agent_id, _ = _identity(conn, thread_id)
+    meta_thread_id = _meta_thread_id(conn, thread_id)
+    session_id, agent_id, _ = _identity(conn, meta_thread_id)
     if agent_id and payload.get("model"):
         conn.execute(
             "UPDATE agent SET resolved_model=? WHERE agent_id=?",
@@ -207,12 +226,13 @@ def _ingest_prompt(conn, record: dict, thread_id: str) -> None:
     ts = _timestamp(record)
     if not timestamp or ts is None:
         raise ValueError("Codex user_message missing timestamp")
-    prompt_id = f"codex:{thread_id}:{timestamp}"
+    meta_thread_id = _meta_thread_id(conn, thread_id)
+    prompt_id = f"codex:{meta_thread_id}:{timestamp}"
     message = payload.get("message")
     if not isinstance(message, str):
         message = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
     clean, _ = redact(message)
-    session_id, _, _ = _identity(conn, thread_id)
+    session_id, _, _ = _identity(conn, meta_thread_id)
     conn.execute(
         """INSERT INTO prompt (prompt_id,session_id,ts,text)
            VALUES (?,?,?,?)
@@ -253,7 +273,8 @@ def _ingest_token_count(
     )
     if all(int(last.get(field, 0) or 0) == 0 for field in usage_fields):
         return
-    request_id = f"codex:{thread_id}:{int(total_tokens)}"
+    meta_thread_id = _meta_thread_id(conn, thread_id)
+    request_id = f"codex:{meta_thread_id}:{int(total_tokens)}"
     state = _state(conn, thread_id)
     model = state["model"] if state is not None else None
     effort = state["effort"] if state is not None else None
@@ -269,7 +290,7 @@ def _ingest_token_count(
     cached_tokens = int(last.get("cached_input_tokens", 0) or 0)
     if cached_tokens > input_tokens:
         raise ValueError("Codex cached_input_tokens exceeds input_tokens")
-    session_id, agent_id, lineage_id = _identity(conn, thread_id)
+    session_id, agent_id, lineage_id = _identity(conn, meta_thread_id)
     ts = _timestamp(record)
     conn.execute(
         """INSERT INTO request
@@ -338,7 +359,7 @@ def _ingest_tool_call(conn, record: dict, thread_id: str) -> None:
     payload = record.get("payload")
     if not isinstance(payload, dict) or not payload.get("call_id"):
         raise ValueError("Codex tool call missing call_id")
-    session_id, agent_id, _ = _identity(conn, thread_id)
+    session_id, agent_id, _ = _identity(conn, _meta_thread_id(conn, thread_id))
     state = _state(conn, thread_id)
     prompt_id = state["prompt_id"] if state is not None else None
     conn.execute(
@@ -431,7 +452,7 @@ def _ingest_web_search(conn, record: dict, thread_id: str) -> None:
     payload = record.get("payload")
     if not isinstance(payload, dict) or not payload.get("call_id"):
         raise ValueError("Codex web_search_end missing call_id")
-    session_id, agent_id, _ = _identity(conn, thread_id)
+    session_id, agent_id, _ = _identity(conn, _meta_thread_id(conn, thread_id))
     state = _state(conn, thread_id)
     conn.execute(
         """INSERT INTO tool_call
@@ -456,8 +477,13 @@ def _ingest_compaction(conn, record: dict, thread_id: str) -> None:
     if ts is None:
         raise ValueError("Codex compaction missing timestamp")
     state = _state(conn, thread_id)
+    meta_thread_id = _meta_thread_id(conn, thread_id)
     payload_json = json.dumps(
-        {"source": "codex", "thread_id": thread_id, "timestamp": record["timestamp"]},
+        {
+            "source": "codex",
+            "thread_id": meta_thread_id,
+            "timestamp": record["timestamp"],
+        },
         separators=(",", ":"),
     )
     conn.execute(
@@ -465,7 +491,7 @@ def _ingest_compaction(conn, record: dict, thread_id: str) -> None:
         (
             ts,
             "PostCompact",
-            thread_id,
+            _identity(conn, meta_thread_id)[0],
             state["prompt_id"] if state is not None else None,
             payload_json,
         ),
@@ -484,7 +510,7 @@ def _ingest_event(conn, record: dict, thread_id: str, rel: str, known, stats, ve
     elif subtype == "web_search_end":
         _ingest_web_search(conn, record, thread_id)
     elif subtype == "turn_aborted":
-        prefix = f"codex:{thread_id}:"
+        prefix = f"codex:{_meta_thread_id(conn, thread_id)}:"
         abort_ts = _timestamp(record)
         if abort_ts is None:
             raise ValueError("Codex turn_aborted missing timestamp")
@@ -543,7 +569,9 @@ def ingest_segment(conn, entry: dict, stats, known: set, *, parser_version: int)
                 if thread_id is None:
                     payload = record.get("payload") or {}
                     thread_id = payload.get("id")
-                _ingest_session_meta(conn, record)
+                if thread_id is None:
+                    raise ValueError("Codex rollout path and session_meta have no thread id")
+                _ingest_session_meta(conn, record, thread_id)
             elif thread_id is None:
                 raise ValueError("Codex rollout path has no thread id")
             elif record_type == "turn_context":

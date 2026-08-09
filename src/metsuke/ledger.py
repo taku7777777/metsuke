@@ -84,6 +84,10 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         conn.execute("ALTER TABLE agent ADD COLUMN workflow_run_id TEXT")
     except sqlite3.OperationalError:
         pass
+    try:
+        conn.execute("ALTER TABLE codex_thread_state ADD COLUMN meta_thread_id TEXT")
+    except sqlite3.OperationalError:
+        pass
     for column, kind in (
         ("ts_source", "TEXT NOT NULL DEFAULT 'observed'"),
         ("src", "TEXT NOT NULL DEFAULT 'transcript'"),

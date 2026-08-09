@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,48 @@ def test_doctor_reports_codex_source_disabled_missing_and_rollout_count(
     assert codex["status"] == "ok"
     assert codex["value"] == "2 rollout files"
     assert codex["detail"] == str(source)
+
+
+def test_doctor_detects_codex_ingest_lag_but_not_idle_rollouts(
+    tmp_path, monkeypatch
+):
+    home = tmp_path / "metsuke-home"
+    source = tmp_path / "codex-sessions"
+    source.mkdir()
+    rollout = source / "rollout-one.jsonl"
+    rollout.write_text("{}\n")
+    monkeypatch.setenv("METSUKE_HOME", str(home))
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "1")
+    monkeypatch.setenv("METSUKE_CODEX_SOURCE", str(source))
+    conn = ledger.connect()
+    now = time.time()
+    conn.execute(
+        """INSERT INTO request
+           (request_id,session_id,lineage_id,ts,model,input_tok,output_tok,
+            cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source,provider)
+           VALUES ('codex-old','s','s',?,'gpt-5.6-sol',0,0,0,0,0,0,'codex','openai')""",
+        (now - 2000,),
+    )
+    conn.commit()
+    conn.close()
+    os.utime(rollout, (now, now))
+
+    items = []
+    doctor._config(items)
+    lag = next(item for item in items if item["check_name"] == "codex_ingest_lag")
+    assert lag["status"] == "fail"
+
+    os.utime(rollout, (now - 2100, now - 2100))
+    items = []
+    doctor._config(items)
+    lag = next(item for item in items if item["check_name"] == "codex_ingest_lag")
+    assert lag["status"] == "ok"
+
+    monkeypatch.setenv("METSUKE_CODEX_ENABLED", "0")
+    items = []
+    doctor._config(items)
+    lag = next(item for item in items if item["check_name"] == "codex_ingest_lag")
+    assert lag["status"] == "skip"
 
 
 def test_state_uses_runtime_central_budget(tmp_path, monkeypatch):

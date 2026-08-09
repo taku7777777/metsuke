@@ -5,7 +5,7 @@
   "title": "metsuke · プロンプト分布",
   "period": "2026-07-07 — 2026-07-20",
   "total": "2 prompts · 合計$0.95 · 帰属カバレッジ 100.0%",
-  "stamp": "redaction_version=2 parser_version=17 generated=<generated-at>",
+  "stamp": "redaction_version=2 parser_version=18 generated=<generated-at>",
   "text": [
     "≥200k: 件数 100.0% → コスト 100.0%\ncost上位10%: req中央値 1.0（残りは 1.0）・観測スパン 0.0分\nコスト分位点 全体 p50 $0.47 / p90 $0.59 / p95 $0.60 / p99 $0.61\n全体（対話のみ） p50 $0.47 / p90 $0.59 / p95 $0.60 / p99 $0.61",
     "コスト分位点 × プロジェクト",

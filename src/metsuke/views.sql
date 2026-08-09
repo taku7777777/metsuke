@@ -645,10 +645,10 @@ SELECT 'ledger_freshness' AS check_name,
 FROM (SELECT CAST(strftime('%s','now') AS REAL)-MAX(ts) age FROM request)
 UNION ALL
 SELECT 'ledger_freshness_'||provider,
-       CASE WHEN n=0 THEN 'skip' WHEN age<1800 THEN 'ok'
-            WHEN age<7200 THEN 'warn' ELSE 'fail' END,
+       CASE WHEN n=0 THEN 'skip' WHEN age<86400 THEN 'ok' ELSE 'warn' END,
        CASE WHEN n=0 THEN 'no requests' ELSE printf('%.0f',age) END,
-       'seconds since latest '||provider||' request'
+       'reference only: seconds since latest '||provider||
+       ' request; does not distinguish idle usage from ingestion failure'
 FROM provider_freshness
 UNION ALL
 SELECT 'hook_freshness',CASE WHEN age<1800 THEN 'ok' WHEN age<7200 THEN 'warn' ELSE 'fail' END,

@@ -14,7 +14,8 @@ import os
 import re
 from pathlib import Path
 
-PARSER_VERSION = 17
+PARSER_VERSION = 18
+CODEX_INGEST_LAG_S = 1800
 _MODEL_DATE_SUFFIX = re.compile(r"-\d{8}$")
 
 
