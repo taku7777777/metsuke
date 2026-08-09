@@ -36,18 +36,23 @@ def query(conn, window: Window) -> CacheModel:
     lo, hi = window.sql_bounds()
     indexes = {str(day): index for index, day in enumerate(days)}
     count = len(days)
+    project_mapping = ui.canonical_project_map(conn)
+    project_expression, project_expression_params = ui.canonical_project_sql(
+        "s.project", project_mapping
+    )
     factor = "(case when r.service_tier='batch' then p.batch_x else 1 end)*(case when r.speed='fast' then p.fast_x else 1 end)*(case when r.geo like 'us%' then p.geo_us_x else 1 end)"
     project_clause = ""
     params = [lo, hi]
     if window.project is not None:
-        project_clause = " and s.project = ?"
-        params.append(window.project)
+        project_clause = f" and {project_expression} = ?"
+        params.extend(project_expression_params)
+        params.append(ui.canonical_project(window.project, project_mapping))
     events = conn.execute(
-        f"""select ci.ts,date(ci.ts,'unixepoch','localtime') day,ci.session_id,ci.request_id,ci.cause,ci.gap,ci.gap_seconds,s.project,
+        f"""select ci.ts,date(ci.ts,'unixepoch','localtime') day,ci.session_id,ci.request_id,ci.cause,ci.gap,ci.gap_seconds,{project_expression} project,
     r.cache_write_usd rebuild
     from v_cache_identity ci join v_request_cost r using(request_id) join session s on s.session_id=ci.session_id
     where datetime(ci.ts,'unixepoch','localtime')>=? and datetime(ci.ts,'unixepoch','localtime')<?{project_clause}""",
-        params,
+        [*project_expression_params, *params],
     ).fetchall()
     loss_idle = {key: [0] * count for key in CAUSE}
     loss_active = {key: [0] * count for key in CAUSE}
@@ -71,12 +76,12 @@ def query(conn, window: Window) -> CacheModel:
         classified += cause != "unknown"
     where = "datetime(r.ts,'unixepoch','localtime')>=? and datetime(r.ts,'unixepoch','localtime')<?"
     requests = conn.execute(
-        f"""select date(r.ts,'unixepoch','localtime') day,r.session_id,s.project,r.model,r.cost_usd,
+        f"""select date(r.ts,'unixepoch','localtime') day,r.session_id,{project_expression} project,r.model,r.cost_usd,
     coalesce(r.input_tok,0) input,coalesce(r.output_tok,0) output,coalesce(r.cache_read_tok,0) cr,coalesce(r.cache_w5m_tok,0) w5t,coalesce(r.cache_w1h_tok,0) w1t,
     r.cache_read_tok*r.in_usd*r.cache_read_x/1e6*{factor} rd,r.cache_w5m_tok*r.in_usd*r.cache_w5m_x/1e6*{factor} w5,r.cache_w1h_tok*r.in_usd*r.cache_w1h_x/1e6*{factor} w1,
     r.cache_read_tok*r.in_usd*(1-r.cache_read_x)/1e6*{factor} saving
     from v_request_cost r join session s using(session_id) left join price p on p.model=r.model and date(r.ts,'unixepoch','localtime')>=p.valid_from and (p.valid_to is null or date(r.ts,'unixepoch','localtime')<p.valid_to) where {where}{project_clause}""",
-        params,
+        [*project_expression_params, *params],
     ).fetchall()
     read = [0.0] * count
     write_5m = [0.0] * count
@@ -130,8 +135,12 @@ def query(conn, window: Window) -> CacheModel:
     overhead_params = [lower_ts, upper_ts]
     overhead_project = ""
     if window.project is not None:
-        overhead_project = " and project = ?"
-        overhead_params.append(window.project)
+        overhead_expression, overhead_expression_params = ui.canonical_project_sql(
+            "project", project_mapping
+        )
+        overhead_project = f" and {overhead_expression} = ?"
+        overhead_params.extend(overhead_expression_params)
+        overhead_params.append(ui.canonical_project(window.project, project_mapping))
     overhead = conn.execute(
         f"select * from v_context_overhead where first_ts>=? and first_ts<?{overhead_project}",
         overhead_params,
@@ -143,8 +152,12 @@ def query(conn, window: Window) -> CacheModel:
     previous_params = [previous_start, lower_ts, startup_model]
     previous_project = ""
     if window.project is not None:
-        previous_project = " and project = ?"
-        previous_params.append(window.project)
+        previous_expression, previous_expression_params = ui.canonical_project_sql(
+            "project", project_mapping
+        )
+        previous_project = f" and {previous_expression} = ?"
+        previous_params.extend(previous_expression_params)
+        previous_params.append(ui.canonical_project(window.project, project_mapping))
     previous = (
         [
             row["startup_context_tok"]
@@ -232,8 +245,8 @@ def query(conn, window: Window) -> CacheModel:
     four_week_start = upper_ts - 28 * 86400
     repeat = (
         conn.execute(
-            "select count(*) from v_cache_identity ci join session s using(session_id) where ci.cause='ttl_expiry' and s.project is ? and ci.ts>=? and ci.ts<?",
-            (repeat_project, four_week_start, upper_ts),
+            f"select count(*) from v_cache_identity ci join session s using(session_id) where ci.cause='ttl_expiry' and {project_expression} is ? and ci.ts>=? and ci.ts<?",
+            (*project_expression_params, repeat_project, four_week_start, upper_ts),
         ).fetchone()[0]
         if repeat_project is not None
         else 0

@@ -241,6 +241,11 @@ function Cockpit({
   onNavigate: (query: string) => void;
 }) {
   const { model, freshness } = data;
+  const assumedPriceIsVisible =
+    model.assumed_price_models.length > 0 &&
+    (model.assumed_price_cost.raw !== null
+      ? model.assumed_price_cost.raw >= 0.005
+      : model.assumed_price_cost.display !== "$0.00");
   return (
     <>
       {model.unknown_cost_request_count > 0 ? (
@@ -251,7 +256,7 @@ function Cockpit({
           未知価格の request が {model.unknown_cost_request_count.toLocaleString()} 件あります。表示コストは下限値です。
         </div>
       ) : null}
-      {model.assumed_price_models.length > 0 ? (
+      {assumedPriceIsVisible ? (
         <div class="warn-banner" role="status">
           <span class="warn-mark" aria-hidden="true">⚠</span>
           仮定単価（{model.assumed_price_models.join("、")}）由来 {model.assumed_price_cost.display} は、

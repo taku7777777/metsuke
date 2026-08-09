@@ -5,6 +5,7 @@
     "from": "2000-01-01",
     "to": "2000-01-07",
     "project": null,
+    "provider": null,
     "limit": 40,
     "order": "desc",
     "canonical_query": "view=dist&from=2000-01-01&to=2000-01-07"

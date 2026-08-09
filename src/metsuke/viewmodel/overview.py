@@ -10,6 +10,9 @@ from .common import (
     Money,
     Page,
     Window,
+    canonical_project,
+    canonical_project_map,
+    canonical_project_sql,
     json_real_sql,
     local_timezone,
     restore_json_reals,
@@ -147,13 +150,25 @@ def query(
     context_start, context_end = _context_window(window, today)
     context_lower = f"{context_start.isoformat()} 00:00:00"
     context_upper = f"{(context_end + dt.timedelta(days=1)).isoformat()} 00:00:00"
-    context_project = " AND s.project=?" if window.project is not None else ""
-    context_project_params = [window.project] if window.project is not None else []
+    project_mapping = canonical_project_map(conn)
+    context_project_expression, context_expression_params = canonical_project_sql(
+        "s.project", project_mapping
+    )
+    context_project = (
+        f" AND {context_project_expression}=?" if window.project is not None else ""
+    )
+    context_project_params = (
+        [*context_expression_params, canonical_project(window.project, project_mapping)]
+        if window.project is not None
+        else []
+    )
     context_provider = " AND r.provider=?" if window.provider is not None else ""
     context_provider_params = [window.provider] if window.provider is not None else []
     scoped_cte, params = scoped_requests_cte(
+        conn,
         window,
         include_previous=True,
+        project_mapping=project_mapping,
     )
     prompt_page_sql, prompt_page_params = _page_clause(page, "r.prompt_id ASC")
     session_page_sql, session_page_params = _page_clause(page, "r.session_id DESC")
@@ -328,16 +343,22 @@ def query(
     }
     for key in ("cost", "prompts", "requests", "sessions", "projects"):
         value = current_totals[key]
+        previous_value = previous_totals[key]
         if key == "cost":
-            shown = Money.from_raw(float(value)).display
             if current_totals["cost_hi"] > value:
+                value = current_totals["cost_lo"]
+                shown = Money.from_raw(float(value)).display + "+"
                 shown += (
-                    f"（TTL不明込み {Money.from_raw(float(current_totals['cost_lo'])).display}"
-                    f"–{Money.from_raw(float(current_totals['cost_hi'])).display}）"
+                    f"（TTL不明の上限 {Money.from_raw(float(current_totals['cost_hi'])).display}"
+                    f" · TTL既知分 {Money.from_raw(float(current_totals['cost'])).display}）"
                 )
+            else:
+                shown = Money.from_raw(float(value)).display
+            if previous_totals["cost_hi"] > previous_value:
+                previous_value = previous_totals["cost_lo"]
         else:
             shown = f"{value:,}"
-        kpis.append(Kpi(labels[key], value, shown, _comparison(value, previous_totals[key])))
+        kpis.append(Kpi(labels[key], value, shown, _comparison(value, previous_value)))
 
     parts = grouped["parts"][0]
     cost_parts = tuple(

@@ -74,7 +74,7 @@ def _dashboard_page_clause(page: Page | None, tie_break: str) -> tuple[str, list
 
 
 def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
-    scoped_cte, params = scoped_requests_cte(window)
+    scoped_cte, params = scoped_requests_cte(conn, window)
     dominant_columns = dominant_component_sql("r")
     prompt_page_sql, prompt_page_params = _dashboard_page_clause(page, "r.prompt_id asc")
     session_page_sql, session_page_params = _dashboard_page_clause(page, "r.session_id desc")
@@ -449,9 +449,10 @@ def query(conn, window: Window, page: Page | None = None) -> PeriodModel:
     )
     cost_label = str(ui.money(totals.cost_usd))
     if totals.cost_hi_usd > totals.cost_usd:
-        cost_label += (
-            f"（TTL不明込み {ui.money(totals.cost_lo_usd)}"
-            f"–{ui.money(totals.cost_hi_usd)}）"
+        cost_label = (
+            f"{ui.money(totals.cost_lo_usd)}+"
+            f"（TTL不明の上限 {ui.money(totals.cost_hi_usd)}"
+            f" · TTL既知分 {ui.money(totals.cost_usd)}）"
         )
     total_html = ui.plain(
         f"{cost_label} · {totals.request_count:,} requests · "

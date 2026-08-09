@@ -15,6 +15,46 @@ def project_name(value: str | None) -> str:
     return display_name(value)
 
 
+def canonical_project_map(conn: sqlite3.Connection) -> dict[str, str]:
+    """Map unambiguous basename projects to their Claude path-slug counterpart."""
+    projects = {
+        row[0]
+        for row in conn.execute("SELECT DISTINCT project FROM session")
+        if row[0] is not None
+    }
+    basenames = sorted(project for project in projects if not project.startswith("-"))
+    slugs = sorted(project for project in projects if project.startswith("-"))
+    basename_matches = {
+        basename: [slug for slug in slugs if slug.endswith("-" + basename)]
+        for basename in basenames
+    }
+    slug_matches = {
+        slug: [basename for basename in basenames if slug.endswith("-" + basename)]
+        for slug in slugs
+    }
+    return {
+        basename: matches[0]
+        for basename, matches in basename_matches.items()
+        if len(matches) == 1 and len(slug_matches[matches[0]]) == 1
+    }
+
+
+def canonical_project(value: str | None, mapping: dict[str, str]) -> str | None:
+    """Apply a project canonicalization map to a value supplied by the UI."""
+    return mapping.get(value, value) if value is not None else None
+
+
+def canonical_project_sql(
+    expression: str, mapping: dict[str, str]
+) -> tuple[str, list[str]]:
+    """Return a bound CASE expression that applies ``mapping`` in SQLite."""
+    if not mapping:
+        return expression, []
+    cases = " ".join("WHEN ? THEN ?" for _ in mapping)
+    params = [item for pair in sorted(mapping.items()) for item in pair]
+    return f"CASE {expression} {cases} ELSE {expression} END", params
+
+
 @dataclass(frozen=True)
 class Window:
     start: dt.date
@@ -120,26 +160,31 @@ SCOPED_REQUEST_COLUMNS = (
 
 
 def scoped_requests_cte(
+    conn: sqlite3.Connection,
     window: Window,
     *,
     include_previous: bool = False,
     columns: tuple[str, ...] = SCOPED_REQUEST_COLUMNS,
+    project_mapping: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
     """Build one materialized, project-aware evaluation of ``v_request_cost``."""
     selected = window.previous() if include_previous else window
     lower = selected.sql_bounds()[0]
     upper = window.sql_bounds()[1]
-    project = " AND s.project=?" if window.project is not None else ""
+    mapping = canonical_project_map(conn) if project_mapping is None else project_mapping
+    project_expression, project_expression_params = canonical_project_sql("s.project", mapping)
+    project = f" AND {project_expression}=?" if window.project is not None else ""
     provider = " AND r.provider=?" if window.provider is not None else ""
-    params = [lower, upper]
+    params = [*project_expression_params, lower, upper]
     if window.project is not None:
-        params.append(window.project)
+        params.extend(project_expression_params)
+        params.append(canonical_project(window.project, mapping))
     if window.provider is not None:
         params.append(window.provider)
     selected_columns = ",".join(f"r.{column}" for column in columns)
     return (
         f"""scoped AS MATERIALIZED (
-            SELECT {selected_columns},s.project AS scoped_project,
+            SELECT {selected_columns},{project_expression} AS scoped_project,
               s.session_id AS scoped_session_id
             FROM v_request_cost r LEFT JOIN session s USING(session_id)
             WHERE datetime(r.ts,'unixepoch','localtime')>=?
@@ -190,6 +235,7 @@ def restore_json_reals(rows: list[dict], *fields: str) -> None:
 def query_window_totals(conn, window: Window) -> WindowTotals:
     """Return the canonical total/count aggregation for one local-date window."""
     cte, params = scoped_requests_cte(
+        conn,
         window,
         columns=("session_id", "cost_usd", "cost_lo_usd", "cost_hi_usd"),
     )

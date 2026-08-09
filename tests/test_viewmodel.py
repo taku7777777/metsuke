@@ -11,6 +11,7 @@ import pytest
 
 from metsuke.viewmodel import Page, Window, count_cost_bearing_prompts, to_jsonable
 from metsuke.viewmodel import cache, dist, overview, period, prompt, session, trend
+from metsuke.viewmodel.common import query_window_totals, scoped_requests_cte
 from metsuke.project import display_name
 from test_views import (  # noqa: F401
     FIXTURE_DAY,
@@ -249,15 +250,121 @@ def test_dashboard_totals_show_unknown_ttl_range(model_env):
     conn.execute(
         "UPDATE request SET cache_wunknown_tok=400 WHERE request_id='r1'"
     )
+    previous_stamp = dt.datetime(2026, 7, 1, 12, tzinfo=dt.UTC).timestamp()
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,prompt_id,ts,model,input_tok,output_tok,
+               cache_read_tok,cache_w5m_tok,cache_w1h_tok,cache_wunknown_tok,
+               is_synthetic,source
+           ) VALUES ('previous-ttl','s1','s1','p<!--canary',?,'claude-sonnet-5',
+                     1000,10,0,0,0,400,0,'transcript')""",
+        (previous_stamp,),
+    )
     overview_model = overview.query(conn, FIXTURE_WINDOW)
     cost = next(item for item in overview_model.kpis if item.name == "API換算コスト")
-    assert "TTL不明込み" in cost.display
-    assert "–" in cost.display
+    totals = query_window_totals(conn, FIXTURE_WINDOW)
+    previous_totals = query_window_totals(conn, FIXTURE_WINDOW.previous())
+    assert cost.value == pytest.approx(totals.cost_lo_usd)
+    assert cost.comparison.previous == pytest.approx(previous_totals.cost_lo_usd)
+    assert cost.display == (
+        f"${totals.cost_lo_usd:,.2f}+"
+        f"（TTL不明の上限 ${totals.cost_hi_usd:,.2f}"
+        f" · TTL既知分 ${totals.cost_usd:,.2f}）"
+    )
     period_total = json.dumps(
         to_jsonable(period.query(conn, FIXTURE_WINDOW).total),
         ensure_ascii=False,
     )
-    assert "TTL不明込み" in period_total
+    assert "TTL不明の上限" in period_total
+    assert "TTL既知分" in period_total
+
+
+def _insert_project_request(conn, session_id, project, request_id, prompt_id, provider, stamp):
+    conn.execute(
+        "INSERT INTO session(session_id,project,first_ts,last_ts) VALUES (?,?,?,?)",
+        (session_id, project, stamp, stamp),
+    )
+    conn.execute(
+        "INSERT INTO prompt(prompt_id,session_id,ts,text) VALUES (?,?,?,'project normalization')",
+        (prompt_id, session_id, stamp),
+    )
+    conn.execute(
+        """INSERT INTO request(
+               request_id,session_id,lineage_id,prompt_id,ts,provider,model,input_tok,
+               output_tok,cache_read_tok,cache_w5m_tok,cache_w1h_tok,is_synthetic,source
+           ) VALUES (?,?,?,?,?,?,'claude-sonnet-5',1000,10,0,0,0,0,?)""",
+        (
+            request_id,
+            session_id,
+            session_id,
+            prompt_id,
+            stamp,
+            provider,
+            "codex" if provider == "openai" else "transcript",
+        ),
+    )
+
+
+def test_provider_project_names_are_canonicalized_across_dashboard_views(model_env):
+    _, conn, _ = model_env
+    conn.execute("DELETE FROM request")
+    conn.execute("DELETE FROM prompt")
+    conn.execute("DELETE FROM session")
+    stamp = dt.datetime(2026, 7, 20, 12, tzinfo=dt.UTC).timestamp()
+    slug = "-Users-takuto-github-sekisho"
+    _insert_project_request(conn, "claude-session", slug, "claude-request", "claude-prompt", "anthropic", stamp)
+    _insert_project_request(conn, "codex-session", "sekisho", "codex-request", "codex-prompt", "openai", stamp)
+    window = Window(FIXTURE_DAY, FIXTURE_DAY, None, str(FIXTURE_DAY))
+
+    overview_model = overview.query(conn, window)
+    assert next(kpi for kpi in overview_model.kpis if kpi.name == "project").value == 1
+
+    cte, params = scoped_requests_cte(conn, window)
+    grouped = conn.execute(
+        f"WITH {cte} SELECT scoped_project,COUNT(*) requests FROM scoped GROUP BY scoped_project",
+        params,
+    ).fetchall()
+    assert [(row["scoped_project"], row["requests"]) for row in grouped] == [(slug, 2)]
+
+    period_payload = json.dumps(to_jsonable(period.query(conn, window)), ensure_ascii=False)
+    dist_payload = json.dumps(to_jsonable(dist.query(conn, window)), ensure_ascii=False)
+    assert f"--project {slug}" in period_payload
+    assert "--project sekisho" not in period_payload
+    assert '"sekisho"' not in dist_payload
+
+    selected = overview.query(conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY)))
+    assert next(kpi for kpi in selected.kpis if kpi.name == "request").value == 2
+    basename_selected = overview.query(
+        conn, Window(FIXTURE_DAY, FIXTURE_DAY, "sekisho", str(FIXTURE_DAY))
+    )
+    assert next(kpi for kpi in basename_selected.kpis if kpi.name == "request").value == 2
+    assert count_cost_bearing_prompts(
+        conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY))
+    ) == 2
+    for query in (period.query, dist.query, cache.query, trend.query):
+        query(conn, Window(FIXTURE_DAY, FIXTURE_DAY, slug, str(FIXTURE_DAY)))
+
+
+def test_ambiguous_project_suffixes_are_not_canonicalized(model_env):
+    _, conn, _ = model_env
+    conn.execute("DELETE FROM request")
+    conn.execute("DELETE FROM prompt")
+    conn.execute("DELETE FROM session")
+    stamp = dt.datetime(2026, 7, 20, 12, tzinfo=dt.UTC).timestamp()
+    for index, project in enumerate(
+        ("sekisho", "-Users-takuto-github-sekisho", "-tmp-sekisho"), start=1
+    ):
+        _insert_project_request(
+            conn,
+            f"ambiguous-session-{index}",
+            project,
+            f"ambiguous-request-{index}",
+            f"ambiguous-prompt-{index}",
+            "openai" if index == 1 else "anthropic",
+            stamp,
+        )
+    model = overview.query(conn, Window(FIXTURE_DAY, FIXTURE_DAY, None, str(FIXTURE_DAY)))
+    assert next(kpi for kpi in model.kpis if kpi.name == "project").value == 3
 
 
 def test_overview_daily_context_is_31_days_centered_on_a_single_day_selection(model_env):
@@ -394,8 +501,9 @@ def test_dominant_term_definition_is_shared_by_prompt_and_period(model_env):
 
     recording = RecordingConnection(conn)
     period.query(recording, FIXTURE_WINDOW)
-    assert len(recording.statements) == 1
-    ranking_sql = recording.statements[0]
+    assert recording.statements[0] == "SELECT DISTINCT project FROM session"
+    assert len(recording.statements) == 2
+    ranking_sql = recording.statements[1]
     for name in prompt.dominant_component_names():
         assert f"dominant_{name}" in ranking_sql
     assert "dominant_cache_w5m" not in ranking_sql
@@ -417,7 +525,7 @@ def test_dashboard_page_uses_bound_limit_offset_without_changing_legacy_defaults
 
     legacy = RecordingConnection(conn)
     period.query(legacy, FIXTURE_WINDOW)
-    assert len(legacy.calls) == 1
+    assert len(legacy.calls) == 2
     legacy_sql = "\n".join(sql.lower() for sql, _ in legacy.calls)
     assert legacy_sql.count("from v_request_cost") == 1
     assert "order by cost desc,prompt_id asc limit 40" in legacy_sql
@@ -437,11 +545,11 @@ def test_dashboard_page_uses_bound_limit_offset_without_changing_legacy_defaults
 
     overview_calls = RecordingConnection(conn)
     overview.query(overview_calls, FIXTURE_WINDOW, page)
-    assert len(overview_calls.calls) == 1
+    assert len(overview_calls.calls) == 2
     # Two v_request_cost scans now: the selected+previous `scoped` evaluation, plus
     # the independent 31-day context-window scan (different date bounds) that feeds
     # the daily chart. Both live in the same single execute().
-    assert overview_calls.calls[0][0].lower().count("from v_request_cost") == 2
+    assert overview_calls.calls[1][0].lower().count("from v_request_cost") == 2
     ranking_calls = [
         (sql, parameters)
         for sql, parameters in overview_calls.calls

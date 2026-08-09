@@ -258,6 +258,29 @@ test("renders the overview fixture into the real DOM", async () => {
   }
 });
 
+test("suppresses assumed-price banner when the displayed amount rounds to zero", async () => {
+  for (const assumed_price_cost of [
+    { raw: 0.0049, display: "$0.00" },
+    { raw: null, display: "$0.00" },
+  ]) {
+    const fixture = structuredClone(FIXTURE);
+    fixture.model.assumed_price_cost = assumed_price_cost;
+    fixture.model.assumed_price_models = ["codex-auto-review"];
+    const { app } = mount(fixture);
+    await settle(() => (app.textContent ?? "").length > 0, 40);
+    assert.ok(!(app.textContent ?? "").includes("仮定単価（codex-auto-review）由来"));
+  }
+});
+
+test("shows assumed-price banner from the half-cent raw threshold", async () => {
+  const fixture = structuredClone(FIXTURE);
+  fixture.model.assumed_price_cost = { raw: 0.005, display: "$0.01" };
+  fixture.model.assumed_price_models = ["codex-auto-review"];
+  const { app } = mount(fixture);
+  await settle(() => (app.textContent ?? "").includes("仮定単価（codex-auto-review）由来"));
+  assert.ok((app.textContent ?? "").includes("仮定単価（codex-auto-review）由来"));
+});
+
 test("prompt/session details render from v2 APIs under strict CSP", async () => {
   const { app, calls } = mountDetailRouter();
   const loaded = await settle(() => app.querySelectorAll("rect.ch-bar, rect.ch-bar-sel").length === 31);

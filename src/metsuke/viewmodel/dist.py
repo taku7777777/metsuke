@@ -54,11 +54,16 @@ def query(conn, window: Window) -> DistModel:
     """Return title, period label, total markup, and body markup."""
     lower, upper = window.sql_bounds()
     where = "datetime(r.ts,'unixepoch','localtime')>=? and datetime(r.ts,'unixepoch','localtime')<?"
+    project_mapping = ui.canonical_project_map(conn)
+    project_expression, project_expression_params = ui.canonical_project_sql(
+        "s.project", project_mapping
+    )
     params: list[object] = [lower, upper]
     project_where = ""
     if window.project is not None:
-        project_where = " and s.project = ?"
-        params.append(window.project)
+        project_where = f" and {project_expression} = ?"
+        params.extend(project_expression_params)
+        params.append(ui.canonical_project(window.project, project_mapping))
     provider_where = ""
     if window.provider is not None:
         provider_where = " and r.provider = ?"
@@ -80,12 +85,12 @@ def query(conn, window: Window) -> DistModel:
     prompts = [
         dict(row)
         for row in conn.execute(
-            f"""select r.prompt_id,s.project,sum(r.cost_usd) cost,count(*) nr,
+            f"""select r.prompt_id,{project_expression} project,sum(r.cost_usd) cost,count(*) nr,
             max(r.ts)-min(r.ts) span,max(r.is_interrupted) intr,
             sum(case when r.agent_id is not null then r.cost_usd else 0 end) delegated
             from v_request_cost r join session s using(session_id)
             where {where}{project_where}{provider_where} and r.prompt_id is not null group by r.prompt_id""",
-            params,
+            [*project_expression_params, *params],
         )
     ]
     peak = {}

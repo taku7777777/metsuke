@@ -65,6 +65,10 @@ def query(conn, window: Window) -> TrendModel:
         for index in range((window.end - window.start).days + 1)
     ]
     count = len(days)
+    project_mapping = ui.canonical_project_map(conn)
+    project_expression, project_expression_params = ui.canonical_project_sql(
+        "s.project", project_mapping
+    )
     lo, hi = window.sql_bounds()
     indexes = {str(day): index for index, day in enumerate(days)}
     measured_row = conn.execute(
@@ -77,13 +81,14 @@ def query(conn, window: Window) -> TrendModel:
     params = [lo, hi]
     project_clause = ""
     if window.project is not None:
-        project_clause = " and s.project = ?"
-        params.append(window.project)
+        project_clause = f" and {project_expression} = ?"
+        params.extend(project_expression_params)
+        params.append(ui.canonical_project(window.project, project_mapping))
     rows = conn.execute(
-        f"""select date(r.ts,'unixepoch','localtime') day,r.model,s.project,
+        f"""select date(r.ts,'unixepoch','localtime') day,r.model,{project_expression} project,
     sum(r.input_tok*r.in_usd/1e6) input,sum(coalesce(r.output_tok,0)*r.out_usd/1e6) output,sum(r.cache_read_tok*r.in_usd*r.cache_read_x/1e6) cache_read,sum(r.cache_w5m_tok*r.in_usd*r.cache_w5m_x/1e6) cache_w5m,sum(r.cache_w1h_tok*r.in_usd*r.cache_w1h_x/1e6) cache_w1h,sum(r.cost_usd) cost
     from v_request_cost r left join session s using(session_id) where {where}{project_clause} group by day,r.model,s.project""",
-        params,
+        [*project_expression_params, *params],
     ).fetchall()
     fee = _blank(["cache_read", "cache_w5m", "cache_w1h", "input", "output"], count)
     models = _blank(["fable", "opus", "sonnet", "haiku", "other"], count)
@@ -157,14 +162,15 @@ def query(conn, window: Window) -> TrendModel:
     raw_params = [summary_lo, hi]
     raw_project = ""
     if window.project is not None:
-        raw_project = " and s.project = ?"
-        raw_params.append(window.project)
+        raw_project = f" and {project_expression} = ?"
+        raw_params.extend(project_expression_params)
+        raw_params.append(ui.canonical_project(window.project, project_mapping))
     raw = conn.execute(
-        f"""select date(r.ts,'unixepoch','localtime') day,r.ts,r.session_id,r.prompt_id,r.agent_id,r.model,s.project,r.is_interrupted,r.cost_usd,
+        f"""select date(r.ts,'unixepoch','localtime') day,r.ts,r.session_id,r.prompt_id,r.agent_id,r.model,{project_expression} project,r.is_interrupted,r.cost_usd,
     coalesce(r.input_tok,0)+coalesce(r.output_tok,0)+coalesce(r.cache_read_tok,0)+coalesce(r.cache_w5m_tok,0)+coalesce(r.cache_w1h_tok,0) tokens,
     coalesce(r.input_tok,0)+coalesce(r.cache_read_tok,0)+coalesce(r.cache_w5m_tok,0)+coalesce(r.cache_w1h_tok,0) context
     from v_request_cost r join session s using(session_id) where datetime(r.ts,'unixepoch','localtime')>=? and datetime(r.ts,'unixepoch','localtime')<?{raw_project}""",
-        raw_params,
+        [*project_expression_params, *raw_params],
     ).fetchall()
 
     def new_bucket():
@@ -236,9 +242,14 @@ def query(conn, window: Window) -> TrendModel:
     gap_params = [dt.datetime.fromisoformat(summary_lo).timestamp(), hi_ts]
     if window.project is not None:
         gap_sql = gap_sql.replace(
-            "where r.agent_id is null", "where r.agent_id is null and s.project = ?"
+            "where r.agent_id is null",
+            f"where r.agent_id is null and {project_expression} = ?",
         )
-        gap_params.insert(0, window.project)
+        gap_params = [
+            *project_expression_params,
+            ui.canonical_project(window.project, project_mapping),
+            *gap_params,
+        ]
     for row in conn.execute(gap_sql, gap_params):
         add_event(dt.datetime.fromtimestamp(row["ts"]).date(), "gap")
     comp_sql = "select ci.ts from v_cache_identity ci"
@@ -248,8 +259,9 @@ def query(conn, window: Window) -> TrendModel:
     comp_sql += " where ci.cause='compaction' and ci.ts>=? and ci.ts<?"
     comp_params.extend([dt.datetime.fromisoformat(summary_lo).timestamp(), hi_ts])
     if window.project is not None:
-        comp_sql += " and s.project = ?"
-        comp_params.append(window.project)
+        comp_sql += f" and {project_expression} = ?"
+        comp_params.extend(project_expression_params)
+        comp_params.append(ui.canonical_project(window.project, project_mapping))
     for row in conn.execute(comp_sql, comp_params):
         add_event(dt.datetime.fromtimestamp(row["ts"]).date(), "compaction")
     unit_labels = {

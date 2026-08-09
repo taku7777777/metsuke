@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import sqlite3
 
-from .common import Window
+from .common import (
+    Window,
+    canonical_project,
+    canonical_project_map,
+    canonical_project_sql,
+)
 
 
 def prompt_kpi_sql(alias: str = "r") -> str:
@@ -33,8 +38,13 @@ def count_cost_bearing_prompts(
         )
         params.extend((lower, upper))
         if window.project is not None:
+            project_mapping = canonical_project_map(conn)
+            project_expression, project_expression_params = canonical_project_sql(
+                "s.project", project_mapping
+            )
             sql += " JOIN session s USING(session_id)"
-            where.append("s.project=?")
-            params.append(window.project)
+            where.append(f"{project_expression}=?")
+            params.extend(project_expression_params)
+            params.append(canonical_project(window.project, project_mapping))
     row = conn.execute(sql + " WHERE " + " AND ".join(where), params).fetchone()
     return int(row[0])

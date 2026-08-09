@@ -49,9 +49,12 @@ def _cost_range_text(row) -> str:
     confirmed = row["cost_usd"] or 0
     low = row["cost_lo_usd"] or confirmed
     high = row["cost_hi_usd"] or confirmed
-    text = f"${confirmed:.2f}"
+    text = f"${confirmed:,.2f}"
     if high > confirmed:
-        text += f"（TTL不明込み ${low:.2f}–${high:.2f}）"
+        text = (
+            f"${low:,.2f}+（TTL不明の上限 ${high:,.2f}"
+            f" · TTL既知分 ${confirmed:,.2f}）"
+        )
     return text
 
 
